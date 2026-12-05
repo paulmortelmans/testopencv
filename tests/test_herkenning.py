@@ -59,4 +59,5 @@ def test_herkenning_op_de_testscene(tmp_path):
     assert uit["juist"] == 8
     assert abs(uit["schaalfout"]) < 0.01
     assert uit["alleen_vector"] < uit["juist"]
-    assert (tmp_path / "herkenning.png").exists()
+    for naam in ("herkenning.png", "dxf_tekening.png", "dxf_op_foto.png", "dxf_rest.png"):
+        assert (tmp_path / naam).exists()
