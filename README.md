@@ -192,9 +192,9 @@ ringen in dezelfde kleur, een doosje met opdruk. Uitvoer in `demo_meerdere_fotos
 
 | Variant | Foto's | F1 randen | Contact | Gem. IoU | Gescheiden | Segmenten |
 |---|---|---|---|---|---|---|
-| 1 foto (combi_snel) | 1 | 0,52 | 0,84 | 0,70 | 3/5 | 43 |
-| 1 foto, weinig licht | 1 | 0,55 | 0,90 | 0,75 | 4/5 | 40 |
-| burst van 3, weinig licht | 3 | 0,51 | 0,84 | 0,72 | 4/5 | 44 |
+| 1 foto (combi_snel) | 1 | 0,52 | 0,84 | 0,70 | 3/5 | 42 |
+| 1 foto, weinig licht | 1 | 0,55 | 0,90 | 0,75 | 4/5 | 39 |
+| burst van 3, weinig licht | 3 | 0,51 | 0,84 | 0,72 | 4/5 | 43 |
 | 1 foto + lege ondergrond | 2 | 0,41 | 0,84 | 0,70 | 3/5 | 39 |
 | multi-flash (85°) + leeg | 6 | 0,58 | 0,80 | 0,90 | 5/5 | 5 |
 | fotostereo (45°) + leeg | 6 | 0,40 | 0,97 | 0,92 | 5/5 | 5 |
@@ -225,6 +225,59 @@ multi-flash 4 à 5/5 (IoU 0,90–0,91), één foto 3 à 4/5 met 40+ segmenten.
 - De parameters zijn afgesteld op deze ene gesimuleerde scène, die mat is en geen spiegelingen heeft.
   Echte foto's zijn de volgende test.
 
+## Onderzoek: aluminium profielen in kopzicht
+
+`onderzoek/profielen.py` simuleert een kopzichtfoto van acht verzonnen profielen (geen tekeningen van
+een fabrikant): kader, vleugel, glaslat (in de vleugel geklikt), tussenstijl, koker, dorpel, U-profiel en
+een hoekprofiel dat in het U-profiel staat. Ze staan 300 mm hoog rechtop op een werkbank; de camera
+hangt 500 mm boven de kopse kanten. Door de kamers zie je de werkbank in de diepte. De scène is
+herbelichtbaar: ringflits, flits links/rechts/boven/onder onder een gekozen hoek (met schaduwen in de
+kamers), alleen omgevingslicht, lege werkbank, en een tikje tegen de bundel.
+
+`onderzoek/profielen_testen.py` draait alle methodes erop (uitvoer in `demo_profielen\`):
+
+```bat
+.venv\Scripts\python onderzoek\profielen_testen.py
+```
+
+Twee nieuwe bouwstenen voor dunwandige profielen:
+- **massief materiaal** (`massief_uit_flitsen`): een pixel is kopse kant als hij in geen enkele van de
+  vier lampfoto's in de schaduw valt. De bodem van een kamer ligt 300 mm dieper en valt bij schuin licht
+  altijd in de schaduw van de wanden. Zo zijn een zwarte polyamide strip en een donkere kamer, die in één
+  foto even donker zijn, toch uit elkaar te houden.
+- **naden** (`naden`): de dunne donkere lijn waar twee zaagsneden tegen elkaar staan (black-hat met 5×5),
+  plus **segmenteer_massief**: kernen = massief zonder naden, twee keer eroderen (breekt puntcontacten),
+  watershed binnen het massief.
+
+Resultaat (1600×1200, 4 px/mm, 8 profielen; *gescheiden* = ≥ 90 % van het profiel binnen 2 px van één
+segment en omgekeerd):
+
+| Variant | Foto's | Gescheiden | Samengevoegd |
+|---|---|---|---|
+| 1 foto (combi_snel) | 1 | 3/8 | vleugel + glaslat |
+| 1 foto + lege werkbank | 2 | 3/8 | vleugel + glaslat |
+| multi-flash 85° + leeg | 7 | 0/8 | drie groepen |
+| fotostereo 45° + leeg | 7 | 0/8 | alles |
+| lampen 45° (massief) + leeg, zonder naden | 7 | 0/8 | alles |
+| **lampen 45° + leeg + naden** | 7 | **6/8** | vleugel + tussenstijl (via twee dichtingen) |
+| beweging + leeg | 3 | 1/8 | vleugel + glaslat |
+| lampen 45° + naden + beweging | 8 | 6/8 | geen (koker en U-profiel niet correct) |
+
+Over drie ruiszaden: 6/8 voor *lampen + naden*, 5 à 6/8 met beweging erbij.
+
+**Bevindingen (simulatie).**
+- De lege werkbank alleen geeft geen bruikbaar masker: door de kamers zie je dezelfde werkbank, iets
+  donkerder, dus de kamers vallen er half in (IoU 0,28–0,58).
+- Schuin licht (45°) onder vier richtingen geeft het massieve materiaal betrouwbaar (IoU 0,82; de rest is
+  1 px aan de randen van wanden van 8 px). Anders dan bij gewone voorwerpen is hier een *lage* lamphoek beter:
+  de kopse kanten liggen allemaal in één vlak, dus schuin licht geeft daar geen schaduw, alleen in de diepte.
+- Photometric stereo heeft hier niets te zoeken: alle kopse kanten zijn vlak en evenwijdig.
+- Profielen die tegen elkaar staan, scheid je alleen via de naad. Contact via twee zwarte dichtingen
+  (vleugel–tussenstijl) geeft geen zichtbare naad en blijft samen. Beweging lost dat op als de twee
+  verschillend bewegen.
+- De naad is in de simulatie een afgeschuind randje van ~0,1 mm per profiel. Of die op echte zaagsneden
+  even zichtbaar is (bramen, olie, spiegeling), moet een echte foto uitwijzen.
+
 ## Beperkingen
 
 - **BM3D** zit niet in de standaard pip-versie van OpenCV (het is een *nonfree*-algoritme). De knop staat
@@ -241,7 +294,8 @@ main.py                 start de app
 fotolab/operations.py   alle bewerkingen + parameterdefinities (knoppen worden hieruit opgebouwd)
 fotolab/session.py      werkbeeld, geschiedenis, voorbeeld, opslaan (los van de interface)
 fotolab/app.py          Tkinter-interface
-onderzoek/              onderzoeksscripts: contouren_vergelijken.py, meerdere_fotos.py, simulatie.py
+onderzoek/              onderzoeksscripts: contouren_vergelijken.py, meerdere_fotos.py, simulatie.py,
+                        profielen.py, profielen_testen.py
 tests/                  pytest-tests
 ```
 

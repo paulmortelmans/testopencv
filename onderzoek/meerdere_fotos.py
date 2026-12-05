@@ -295,7 +295,8 @@ def segmenteer(masker: np.ndarray | None, randen: np.ndarray, beeld: Beeld, min_
     ws = cv.watershed(beeld.copy(), markers)
     ws[ws < 0] = 0
     if masker is None:
-        randlabels = np.concatenate([ws[0], ws[-1], ws[:, 0], ws[:, -1]])
+        # cv.watershed zet de buitenste pixelrij altijd op -1: kijk één pixel naar binnen
+        randlabels = np.concatenate([ws[1], ws[-2], ws[:, 1], ws[:, -2]])
         randlabels = randlabels[randlabels > 0]
         if randlabels.size:
             ws[ws == np.bincount(randlabels).argmax()] = 1
