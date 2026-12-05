@@ -55,6 +55,8 @@ class Item:
     opp_mm2: float = 0.0
     gevuld_mm2: float = 0.0  # oppervlakte binnen de buitencontour (kamers meegeteld)
     randpunten: np.ndarray = None  # punten op alle contouren (buiten en kamers), in mm
+    dxf: pf.Profiel = None         # vectorgeometrie (None als het item alleen als raster bestaat)
+    dxf_verschuiving: np.ndarray = None  # vector-mm + verschuiving = mm in het rasterkader
 
 
 def _geschaald(p: pf.Profiel, f: float, naam: str) -> pf.Profiel:
@@ -98,8 +100,10 @@ def _gevuld(m: np.ndarray) -> np.ndarray:
     return g
 
 
-def maak_item(naam, mat, pa) -> Item:
+def maak_item(naam, mat, pa, dxf: pf.Profiel | None = None, marge: float = 4.0) -> Item:
     it = Item(naam, mat, pa)
+    if dxf is not None:
+        it.dxf, it.dxf_verschuiving = dxf, marge - dxf.bbox()[0]
     it.vector, _ = ds.vorm_v1(mat, pa)
     it.kenm = ds.kenmerken(mat, pa, 1 / RES)
     it.opp_mm2 = mat.sum() / RES ** 2
@@ -119,16 +123,18 @@ def bibliotheek() -> list[Item]:
              pf.u_profiel(), pf.hoekprofiel()]
     items = []
     for p in basis:
-        items.append(maak_item(p.naam, *rasteriseer_profiel(p)))
+        items.append(maak_item(p.naam, *rasteriseer_profiel(p), dxf=p))
     # varianten
     for p, f, naam in ((pf.kaderprofiel(), 1.05, "kader 105%"), (pf.dorpel(), 0.95, "dorpel 95%"),
                        (pf.u_profiel(), 4 / 3, "U-profiel 40x35")):
-        items.append(maak_item(naam, *rasteriseer_profiel(_geschaald(p, f, naam))))
+        q = _geschaald(p, f, naam)
+        items.append(maak_item(naam, *rasteriseer_profiel(q), dxf=q))
     mat, pa = rasteriseer_profiel(pf.vleugelprofiel())
     dun = cv.erode(mat, np.ones((7, 7), np.uint8))  # 0,3 mm per kant: wanden 1,4 mm i.p.v. 2 mm
     items.append(maak_item("vleugel dunne wand", dun, pa & dun))
-    items.append(maak_item("koker 60x45", *rasteriseer_profiel(_koker(45, "koker 60x45"))))
-    items.append(maak_item("hoekprofiel 40x20", *rasteriseer_profiel(_hoek_ongelijk())))
+    k45, h20 = _koker(45, "koker 60x45"), _hoek_ongelijk()
+    items.append(maak_item("koker 60x45", *rasteriseer_profiel(k45), dxf=k45))
+    items.append(maak_item("hoekprofiel 40x20", *rasteriseer_profiel(h20), dxf=h20))
     return items
 
 
@@ -645,88 +651,141 @@ def tekening(frontaal: np.ndarray, res: Resultaat) -> np.ndarray:
     return uit
 
 
-def _liniaal(img: np.ndarray, px_per_mm: float, x0: int, y0: int, mm: int = 50) -> None:
-    """Schaalbalk van `mm` millimeter met streepjes per 10 mm."""
+def dxf_op_fotoschaal(it: Item, schaal: float, h: dict, vorm, ss: int = 4):
+    """Teken de DXF van een herkend profiel rechtstreeks op fotoschaal, in de gevonden houding.
+
+    Uit de vectorgeometrie (exact), met 16x subpixelprecisie en ss x supersampling: de foto blijft
+    onaangeroerd. Geeft (dekking float32 0..1 per fotopixel, polyamide-dekking, contouren in
+    1/16 fotopixel voor cv.polylines met shift=4)."""
+    t = np.deg2rad(h["theta"])
+    R = np.array([[np.cos(t), -np.sin(t)], [np.sin(t), np.cos(t)]])
+    A = R @ (np.diag([-1.0, 1.0]) if h["spiegel"] else np.eye(2))
+    tm = np.asarray(h["t_mm"], float)
+    if it.dxf is None:  # alleen raster beschikbaar: schalen met oppervlaktemiddeling
+        m = plaats(it, schaal * ss, h["theta"], tm, h["spiegel"], (vorm[0] * ss, vorm[1] * ss))
+        dek = cv.resize(m.astype(np.float32), (vorm[1], vorm[0]), interpolation=cv.INTER_AREA)
+        cont, _ = cv.findContours(m, cv.RETR_CCOMP, cv.CHAIN_APPROX_NONE)
+        return dek, np.zeros_like(dek), [(c.reshape(-1, 2) * 16 // ss).astype(np.int32) for c in cont]
+    lagen = [(mat, ((v + it.dxf_verschuiving) @ A.T + tm) * schaal) for mat, v in it.dxf.lagen if mat != pf.RUBBER]
+    alle = np.vstack([v for _, v in lagen])
+    x0, y0 = np.floor(alle.min(0)).astype(int) - 2
+    x1, y1 = np.ceil(alle.max(0)).astype(int) + 2
+    x0, y0 = max(x0, 0), max(y0, 0)
+    x1, y1 = min(x1, vorm[1]), min(y1, vorm[0])
+    w, hh = x1 - x0, y1 - y0
+    canvas = np.full((hh * ss, w * ss), 255, np.uint8)
+    for mat, v in lagen:
+        pts = np.round((v - [x0, y0]) * ss * 16).astype(np.int32)
+        cv.fillPoly(canvas, [pts], 254 if mat == pf.LEEG else int(mat), lineType=cv.LINE_8, shift=4)
+    vast_ = ((canvas == pf.ALU) | (canvas == pf.PA)).astype(np.float32)
+    pa_ = (canvas == pf.PA).astype(np.float32)
+    dek = np.zeros(vorm, np.float32)
+    pa = np.zeros(vorm, np.float32)
+    dek[y0:y1, x0:x1] = cv.resize(vast_, (w, hh), interpolation=cv.INTER_AREA)
+    pa[y0:y1, x0:x1] = cv.resize(pa_, (w, hh), interpolation=cv.INTER_AREA)
+    cont, _ = cv.findContours(vast_.astype(np.uint8), cv.RETR_CCOMP, cv.CHAIN_APPROX_NONE)
+    cont16 = [np.round((c.reshape(-1, 2) / ss + [x0, y0]) * 16).astype(np.int32) for c in cont]
+    return dek, pa, cont16
+
+
+def vergelijk_op_foto(frontaal: np.ndarray, vast: np.ndarray, res: Resultaat, bib: list[Item],
+                      marge_mm: float = 10.0):
+    """Drie tekeningen op fotoschaal (de foto blijft zoals hij is, de DXF wordt geschaald):
+      1. dxf: de DXF-tekeningen van de herkende profielen, in de houding en op de schaal van de foto
+      2. foto_dxf: de foto met de DXF-rasters erop (halfdoorzichtig in kleur + contour)
+      3. rest: foto-materiaal min DXF. Lichtgrijs = verklaard door de DXF, rood = blijft over (alleen op
+         de foto), blauw = DXF-materiaal dat op de foto ontbreekt
+    Geeft (dxf, foto_dxf, rest, statistiek)."""
+    vorm = frontaal.shape[:2]
+    naam2it = {it.naam: it for it in bib}
+    tek = [(p, *dxf_op_fotoschaal(naam2it[p.naam], res.schaal, p.houding, vorm)) for p in res.plaatsingen]
+    dxf = np.zeros(vorm, bool)
+    for _, d, _, _ in tek:
+        dxf |= d >= 0.5
+    mat = vast > 0
+
+    # 1. DXF-tekening
+    t1 = np.full(frontaal.shape, 255, np.uint8)
+    for j, (p, d, pa, cont) in enumerate(tek):
+        kleur = pf.KLEUREN[1 + j % (len(pf.KLEUREN) - 1)]
+        licht = np.array([255, 255, 255]) - 0.25 * (255 - np.array(kleur))
+        t1 = np.where(d[..., None] > 0, (t1 * (1 - d[..., None]) + licht * d[..., None]).astype(np.uint8), t1)
+        arcering = ((np.indices(vorm).sum(0) % 6) < 2) & (pa > 0.5)  # polyamide gearceerd
+        t1[arcering] = (90, 90, 90)
+        cv.polylines(t1, cont, True, (0, 0, 0), 1, cv.LINE_AA, shift=4)
+
+    # 2. foto met DXF-rasters
+    t2 = frontaal.astype(np.float32)
+    for j, (p, d, pa, cont) in enumerate(tek):
+        kleur = np.array(pf.KLEUREN[1 + j % (len(pf.KLEUREN) - 1)], np.float32)
+        a = 0.5 * d[..., None]
+        t2 = t2 * (1 - a) + kleur * a
+    t2 = t2.astype(np.uint8)
+    for j, (p, d, pa, cont) in enumerate(tek):
+        cv.polylines(t2, cont, True, pf.KLEUREN[1 + j % (len(pf.KLEUREN) - 1)], 1, cv.LINE_AA, shift=4)
+
+    # 3. rest
+    t3 = np.full(frontaal.shape, 255, np.uint8)
+    t3[mat & dxf] = (215, 215, 215)
+    t3[mat & ~dxf] = (40, 40, 230)
+    t3[~mat & dxf] = (230, 120, 30)
+
+    # statistiek per profiel en globaal
+    s2 = res.schaal ** 2
+    k = np.ones((3, 3), np.uint8)
+    dicht = cv.dilate(dxf.astype(np.uint8), k, iterations=max(1, int(round(0.5 * res.schaal)))) > 0  # 0,5 mm
+    rand = cv.morphologyEx(dxf.astype(np.uint8), cv.MORPH_GRADIENT, k) > 0
+    stats = {"dxf_mm2": dxf.sum() / s2, "ontbreekt_mm2": (dxf & ~mat).sum() / s2,
+             "rest_ver_mm2": (mat & ~dicht).sum() / s2, "rest_rand_mm2": (mat & ~dxf & dicht).sum() / s2,
+             "omtrek_mm": rand.sum() / 2 / res.schaal, "per_profiel": []}
+    stats["randbreedte_mm"] = stats["rest_rand_mm2"] / max(stats["omtrek_mm"], 1)
+    for p, d, pa, cont in tek:
+        m = d >= 0.5
+        stats["per_profiel"].append({"profiel": p.naam, "dxf_mm2": m.sum() / s2,
+                                     "op_foto_pct": 100 * (m & mat).sum() / max(m.sum(), 1)})
+
+    # namen, legende, schaalbalk, uitsnede
+    for img in (t1, t2, t3):
+        for j, (p, d, pa, cont) in enumerate(tek):
+            ys, xs = np.nonzero(d > 0.5)
+            (tw, th), _ = cv.getTextSize(p.naam, cv.FONT_HERSHEY_SIMPLEX, 0.55, 2)
+            x, y = int(xs.mean() - tw / 2), int(ys.min() - 7)
+            cv.rectangle(img, (x - 3, y - th - 4), (x + tw + 3, y + 4), (0, 0, 0), -1)
+            cv.putText(img, p.naam, (x, y), cv.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1, cv.LINE_AA)
+    ys, xs = np.nonzero(dxf | mat)
+    d = int(marge_mm * res.schaal)
+    y0, y1 = max(ys.min() - d - 30, 0), min(ys.max() + d + 30, vorm[0])
+    x0, x1 = max(xs.min() - d, 0), min(xs.max() + d, vorm[1])
+    uit = []
+    for img, titel, donker in ((t1, "1. DXF op fotoschaal", False), (t2, "2. foto met DXF-rasters", True),
+                               (t3, "3. rest na aftrekken", False)):
+        img = img[y0:y1, x0:x1].copy()
+        _liniaal_klein(img, res.schaal, 15, img.shape[0] - 15)
+        if donker:
+            cv.putText(img, titel, (12, 26), cv.FONT_HERSHEY_SIMPLEX, 0.75, (0, 0, 0), 4, cv.LINE_AA)
+        cv.putText(img, titel, (12, 26), cv.FONT_HERSHEY_SIMPLEX, 0.75, (255, 255, 255) if donker else (0, 0, 0),
+                   2, cv.LINE_AA)
+        uit.append(img)
+    leg = [("verklaard door de DXF", (215, 215, 215)), ("blijft over: alleen op de foto", (40, 40, 230)),
+           ("ontbreekt: alleen in de DXF", (230, 120, 30))]
+    hh, ww = uit[2].shape[:2]
+    for i, (tekst, kl) in enumerate(leg):  # legende rechtsonder
+        y = hh - 70 + 24 * i
+        x = ww - 290
+        cv.rectangle(uit[2], (x, y - 14), (x + 20, y + 4), kl, -1)
+        cv.rectangle(uit[2], (x, y - 14), (x + 20, y + 4), (0, 0, 0), 1)
+        cv.putText(uit[2], tekst, (x + 28, y), cv.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 1, cv.LINE_AA)
+    return uit[0], uit[1], uit[2], stats
+
+
+def _liniaal_klein(img, px_per_mm, x0, y0, mm=50):
     L = int(round(mm * px_per_mm))
-    cv.rectangle(img, (x0 - 8, y0 - 40), (x0 + L + 8, y0 + 14), (255, 255, 255), -1)
-    cv.line(img, (x0, y0), (x0 + L, y0), (0, 0, 0), 3)
+    cv.rectangle(img, (x0 - 5, y0 - 24), (x0 + L + 5, y0 + 8), (255, 255, 255), -1)
+    cv.line(img, (x0, y0), (x0 + L, y0), (0, 0, 0), 2)
     for k in range(0, mm + 1, 10):
         x = x0 + int(round(k * px_per_mm))
-        cv.line(img, (x, y0 - 10), (x, y0 + 6), (0, 0, 0), 2)
-    cv.putText(img, f"{mm} mm", (x0 + L // 2 - 40, y0 - 16), cv.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 0), 2, cv.LINE_AA)
-
-
-def vergelijk_met_dxf(frontaal: np.ndarray, vast: np.ndarray, res: Resultaat, bib: list[Item],
-                      doel: float = RES, marge_mm: float = 12.0):
-    """Foto herschalen naar `doel` px/mm met de gevonden schaal, de DXF-maskers erop leggen en aftrekken.
-
-    Geeft (overlay, verschil, statistiek per profiel). De foto krijgt hierdoor geen extra detail: hij
-    wordt alleen in millimeters uitgedrukt, zodat 1 pixel overal 1/doel mm is, net als de DXF-maskers.
-      overlay: herschaalde foto met elk DXF-masker halfdoorzichtig in kleur, contour en naam
-      verschil: grijs = foto en DXF vallen samen, rood = materiaal op de foto dat niet in de DXF staat,
-                blauw = DXF-materiaal dat op de foto ontbreekt
-    """
-    f = doel / res.schaal
-    foto = cv.resize(frontaal, None, fx=f, fy=f, interpolation=cv.INTER_CUBIC)
-    mat = cv.resize(vast, None, fx=f, fy=f, interpolation=cv.INTER_LINEAR) > 127
-    naam2it = {it.naam: it for it in bib}
-    maskers = []
-    for p in res.plaatsingen:
-        h = p.houding
-        maskers.append(plaats(naam2it[p.naam], doel, h["theta"], h["t_mm"], h["spiegel"], foto.shape[:2]).astype(bool))
-    dxf = np.zeros(mat.shape, bool)
-    for m in maskers:
-        dxf |= m
-
-    overlay = foto.copy()
-    kleur_laag = np.zeros_like(foto)
-    for j, m in enumerate(maskers):
-        kleur_laag[m] = pf.KLEUREN[1 + j % (len(pf.KLEUREN) - 1)]
-    overlay = np.where(dxf[..., None], cv.addWeighted(foto, 0.45, kleur_laag, 0.55, 0), foto)
-    for j, (p, m) in enumerate(zip(res.plaatsingen, maskers)):
-        kleur = pf.KLEUREN[1 + j % (len(pf.KLEUREN) - 1)]
-        cont, _ = cv.findContours(m.astype(np.uint8), cv.RETR_CCOMP, cv.CHAIN_APPROX_NONE)
-        cv.drawContours(overlay, cont, -1, kleur, 3, cv.LINE_AA)
-
-    verschil = np.full(foto.shape, 255, np.uint8)
-    verschil[mat & dxf] = (150, 150, 150)
-    verschil[mat & ~dxf] = (40, 40, 230)     # rood: op de foto, niet in de DXF
-    verschil[~mat & dxf] = (230, 120, 30)    # blauw: in de DXF, niet op de foto
-
-    stats = []
-    k = np.ones((3, 3), np.uint8)
-    for j, (p, m) in enumerate(zip(res.plaatsingen, maskers)):
-        mm2 = 1 / doel ** 2
-        rond = cv.dilate(m.astype(np.uint8), k, iterations=int(round(0.3 * doel))) > 0  # 0,3 mm tolerantie
-        stats.append({"profiel": p.naam,
-                      "dxf_mm2": m.sum() * mm2,
-                      "dxf_op_foto_pct": 100 * (m & mat).sum() / m.sum(),
-                      "ontbreekt_mm2": (m & ~mat).sum() * mm2,
-                      "extra_binnen_0_3mm_mm2": (mat & ~m & rond & ~(dxf & ~m)).sum() * mm2})
-    rest = mat & ~dxf
-    for img in (overlay, verschil):
-        for j, (p, m) in enumerate(zip(res.plaatsingen, maskers)):
-            ys, xs = np.nonzero(m)
-            (tw, th), _ = cv.getTextSize(p.naam, cv.FONT_HERSHEY_SIMPLEX, 1.2, 3)
-            x, y = int(xs.mean() - tw / 2), int(ys.min() - 14)
-            cv.rectangle(img, (x - 5, y - th - 8), (x + tw + 5, y + 8), (0, 0, 0), -1)
-            cv.putText(img, p.naam, (x, y), cv.FONT_HERSHEY_SIMPLEX, 1.2, (255, 255, 255), 3, cv.LINE_AA)
-
-    # uitsnede rond de profielen + schaalbalk
-    ys, xs = np.nonzero(dxf | mat)
-    d = int(marge_mm * doel)
-    y0, y1 = max(ys.min() - d - 60, 0), min(ys.max() + d + 60, dxf.shape[0])
-    x0, x1 = max(xs.min() - d, 0), min(xs.max() + d, dxf.shape[1])
-    overlay, verschil = overlay[y0:y1, x0:x1].copy(), verschil[y0:y1, x0:x1].copy()
-    for img in (overlay, verschil):
-        _liniaal(img, doel, 30, img.shape[0] - 30)
-    leg = [("foto en DXF vallen samen", (150, 150, 150)), ("op de foto, niet in de DXF", (40, 40, 230)),
-           ("in de DXF, niet op de foto", (230, 120, 30))]
-    for i, (tekst, kl) in enumerate(leg):
-        y = 40 + 45 * i
-        cv.rectangle(verschil, (20, y - 25), (55, y + 5), kl, -1)
-        cv.putText(verschil, tekst, (70, y), cv.FONT_HERSHEY_SIMPLEX, 0.95, (0, 0, 0), 2, cv.LINE_AA)
-    return overlay, verschil, stats, float(rest.sum() / doel ** 2)
+        cv.line(img, (x, y0 - 6), (x, y0 + 4), (0, 0, 0), 1)
+    cv.putText(img, f"{mm} mm", (x0 + L // 2 - 22, y0 - 10), cv.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 1, cv.LINE_AA)
 
 
 def draai(uit: str, seed: int = 0, stil: bool = False) -> dict:
@@ -751,9 +810,10 @@ def draai(uit: str, seed: int = 0, stil: bool = False) -> dict:
     schaalfout = res.schaal / sc.schaal - 1
     write_image(os.path.join(uit, "herkenning.png"), tekening(frontaal, res))
     if res.plaatsingen:
-        overlay, verschil, _, _ = vergelijk_met_dxf(frontaal, vast, res, bib)
-        write_image(os.path.join(uit, "dxf_overlay.png"), overlay)
-        write_image(os.path.join(uit, "dxf_verschil.png"), verschil)
+        t1, t2, t3, _ = vergelijk_op_foto(frontaal, vast, res, bib)
+        write_image(os.path.join(uit, "dxf_tekening.png"), t1)
+        write_image(os.path.join(uit, "dxf_op_foto.png"), t2)
+        write_image(os.path.join(uit, "dxf_rest.png"), t3)
     if not stil:
         print(f"Bibliotheek: {len(bib)} profielen ({t_bib:.1f} s); herkenning {t_herk:.1f} s")
         for regel in res.log:
