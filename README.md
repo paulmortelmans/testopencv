@@ -278,6 +278,44 @@ Over drie ruiszaden: 6/8 voor *lampen + naden*, 5 à 6/8 met beweging erbij.
 - De naad is in de simulatie een afgeschuind randje van ~0,1 mm per profiel. Of die op echte zaagsneden
   even zichtbaar is (bramen, olie, spiegeling), moet een echte foto uitwijzen.
 
+## Onderzoek: herkennen met descriptor, gedeelde schaal en hoeken in mm
+
+`onderzoek/descriptor.py` berekent `vorm_v1` (232 waarden, 10 blokken met de gewichten uit
+`descriptor_versie` in Supabase) volgens de v3-specificatie in Notion. Het is een eigen implementatie:
+de code van het prototype dat de twee vectoren in Supabase maakte, staat niet in de `provision`-repository.
+
+`onderzoek/herkenning.py` herkent de profielen op de testfoto tegen een bibliotheek van 14 "DXF's":
+de 8 profielen en 6 lastige varianten (kader 105 %, dorpel 95 %, U-profiel 40×35 = dezelfde vormen in een
+andere maat; vleugel met wanden van 1,4 mm; koker 60×45; hoekprofiel 40×20).
+
+```bat
+.venv\Scripts\python onderzoek\herkenning.py [--seed 0]
+```
+
+1. Per segment de vector, kandidaten op cosinusafstand en beeldverhouding (±15 %).
+2. Overlay met vrije schaal en 8 oriënteringen, daarna chamfer-verfijning (gemiddelde afstand van de
+   profielranden tot de segmentranden; binnen- en buitenranden samen). Een goede overlay = ankerpunt.
+3. Schaal: ankerpunten wegen naar hun grootte. Tegenstrijdige hypothesen (bv. kader of kader 105 %)
+   worden allebei uitgeprobeerd; de schaal die de meeste profielen verklaart, wint.
+4. Met de schaal: elk volledig segment op maat (±8 %) en overlay controleren.
+5. Wat overblijft (samengevoegd of onvolledig): hoekpunten met hun twee randlengtes in mm en de hoek
+   ertussen vergelijken met de bibliotheek, stemmen voor een houding, overlay ≥ 90 %, kiezen op de
+   chamfer, het profiel aftrekken en de rest opnieuw zoeken.
+6. De schaal opnieuw schatten uit alle herkende profielen.
+
+Resultaat op 4 ruiszaden: **8/8 profielen juist herkend**, schaal 3,983–3,989 px/mm (echt 4,000; fout
+−0,3 à −0,4 %). Met alleen de vector (zonder schaal): 1 à 3 van 8. Vleugel, tussenstijl en U-profiel
+worden gevonden via de hoeken in mm, uit segmenten waarin ze met een ander profiel samenzaten.
+`herkenning.png` toont elk herkend profiel met zijn DXF-contour in kleur.
+
+Bevindingen:
+- De vector alleen onderscheidt geen vormen die alleen in maat verschillen (kader / kader 105 %) en hier
+  ook niet koker 60×40 / 60×45. De absolute maat na de schaalbepaling wel.
+- Een klein profiel (glaslat) geeft een schaal die tot 3 % afwijkt; daarom wegen grote ankerpunten zwaarder.
+- Met alleen dubbelzinnige ankerpunten (kader of kader 105 %) beslist het aantal verklaarde profielen.
+  Op één testzaad verklaarde de foute schaal (−5 %) toch 7 van de 8 profielen tegen 8 voor de juiste: de
+  marge is klein, dus een vaste opstelling of een referentiemaat blijft een goede veiligheid.
+
 ## Beperkingen
 
 - **BM3D** zit niet in de standaard pip-versie van OpenCV (het is een *nonfree*-algoritme). De knop staat
@@ -295,7 +333,7 @@ fotolab/operations.py   alle bewerkingen + parameterdefinities (knoppen worden h
 fotolab/session.py      werkbeeld, geschiedenis, voorbeeld, opslaan (los van de interface)
 fotolab/app.py          Tkinter-interface
 onderzoek/              onderzoeksscripts: contouren_vergelijken.py, meerdere_fotos.py, simulatie.py,
-                        profielen.py, profielen_testen.py
+                        profielen.py, profielen_testen.py, descriptor.py, herkenning.py
 tests/                  pytest-tests
 ```
 
