@@ -118,6 +118,45 @@ eventueel omgekeerd) en een **minimale oppervlakte** om kleine stukjes weg te fi
 In het **Info**-vak verschijnen meetwaarden, zoals het aantal contouren en per contour de oppervlakte,
 omtrek, convexiteit en het aantal hoekpunten.
 
+## Onderzoek: voorbewerking voor scherpe contouren
+
+`onderzoek/contouren_vergelijken.py` past een reeks voorbewerkingen toe op één foto en meet hoe
+bruikbaar de randen daarna zijn voor contourdetectie. Doel: de beste voorbewerking kiezen voordat
+de contouren geaccentueerd en de objecten uitgeknipt worden.
+
+**Starten (Windows):** sleep een foto op **`vergelijk_contouren.bat`**. Zonder foto draait de demo.
+Het overzicht opent vanzelf. Handmatig:
+
+```bat
+.venv\Scripts\python onderzoek\contouren_vergelijken.py foto.jpg
+.venv\Scripts\python onderzoek\contouren_vergelijken.py --demo
+.venv\Scripts\python onderzoek\contouren_vergelijken.py foto.jpg --gt randen.png --alleen origineel combi_snel combi_kwaliteit
+```
+
+De uitvoer komt in `<foto>_contouren\`: `overzicht.png` (per pijplijn het beeld met de randen eronder),
+per pijplijn het beeld en de randkaart, en `metingen.csv` (opent direct in Excel).
+
+| Pijplijn | Wat | OpenCV |
+|---|---|---|
+| `clahe` | lokaal contrast op L van Lab | `cv.createCLAHE` |
+| `bilateraal`, `guided`, `nl_means`, `anisotroop` | randbehoudend ontruisen | `bilateralFilter`, `ximgproc.guidedFilter`, `fastNlMeansDenoisingColored`, `ximgproc.anisotropicDiffusion` |
+| `rolling_guidance`, `mean_shift` | textuur binnen objecten wegvlakken | `ximgproc.rollingGuidanceFilter`, `pyrMeanShiftFiltering` |
+| `unsharp` | klassiek verscherpen | `GaussianBlur` + `addWeighted` |
+| `shock` | rand trapvormig maken zonder halo (Osher–Rudin) | eigen code, numpy |
+| `combi_snel` | bilateraal → shock | |
+| `combi_kwaliteit` | NL-means → rolling guidance → shock | |
+| `combi_belichting` | NL-means → milde CLAHE → shock (voor ongelijk belichte foto's) | |
+
+**Metingen.** Zonder referentie zijn het indicatoren: `rand_pct` (te hoog = valse randen door ruis of
+textuur), `segmenten` en `gem_lengte` (minder, langere randstukken = doorlopende contouren) en
+`randcontrast` (kleurgradiënt op de randen t.o.v. de rest). Met `--demo` of `--gt` komen er
+`precision`, `recall` en `f1` bij: de vergelijking met de echte randen binnen `--tolerantie` pixels.
+Een referentie maak je door de echte contouren met een zwarte lijn op een witte kopie van de foto te tekenen.
+
+**Eerste bevinding (demo):** CLAHE of unsharp masking op een ruizige foto levert duizenden valse
+randstukjes op (F1 ≈ 0,05). Eerst ontruisen, dan pas contrast of verscherping. `combi_snel` en
+`combi_kwaliteit` geven de meest doorlopende contouren (7 à 9 randstukken).
+
 ## Beperkingen
 
 - **BM3D** zit niet in de standaard pip-versie van OpenCV (het is een *nonfree*-algoritme). De knop staat
@@ -134,6 +173,7 @@ main.py                 start de app
 fotolab/operations.py   alle bewerkingen + parameterdefinities (knoppen worden hieruit opgebouwd)
 fotolab/session.py      werkbeeld, geschiedenis, voorbeeld, opslaan (los van de interface)
 fotolab/app.py          Tkinter-interface
+onderzoek/              losse onderzoeksscripts (contouren_vergelijken.py)
 tests/                  pytest-tests
 ```
 
