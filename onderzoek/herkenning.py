@@ -645,6 +645,90 @@ def tekening(frontaal: np.ndarray, res: Resultaat) -> np.ndarray:
     return uit
 
 
+def _liniaal(img: np.ndarray, px_per_mm: float, x0: int, y0: int, mm: int = 50) -> None:
+    """Schaalbalk van `mm` millimeter met streepjes per 10 mm."""
+    L = int(round(mm * px_per_mm))
+    cv.rectangle(img, (x0 - 8, y0 - 40), (x0 + L + 8, y0 + 14), (255, 255, 255), -1)
+    cv.line(img, (x0, y0), (x0 + L, y0), (0, 0, 0), 3)
+    for k in range(0, mm + 1, 10):
+        x = x0 + int(round(k * px_per_mm))
+        cv.line(img, (x, y0 - 10), (x, y0 + 6), (0, 0, 0), 2)
+    cv.putText(img, f"{mm} mm", (x0 + L // 2 - 40, y0 - 16), cv.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 0), 2, cv.LINE_AA)
+
+
+def vergelijk_met_dxf(frontaal: np.ndarray, vast: np.ndarray, res: Resultaat, bib: list[Item],
+                      doel: float = RES, marge_mm: float = 12.0):
+    """Foto herschalen naar `doel` px/mm met de gevonden schaal, de DXF-maskers erop leggen en aftrekken.
+
+    Geeft (overlay, verschil, statistiek per profiel). De foto krijgt hierdoor geen extra detail: hij
+    wordt alleen in millimeters uitgedrukt, zodat 1 pixel overal 1/doel mm is, net als de DXF-maskers.
+      overlay: herschaalde foto met elk DXF-masker halfdoorzichtig in kleur, contour en naam
+      verschil: grijs = foto en DXF vallen samen, rood = materiaal op de foto dat niet in de DXF staat,
+                blauw = DXF-materiaal dat op de foto ontbreekt
+    """
+    f = doel / res.schaal
+    foto = cv.resize(frontaal, None, fx=f, fy=f, interpolation=cv.INTER_CUBIC)
+    mat = cv.resize(vast, None, fx=f, fy=f, interpolation=cv.INTER_LINEAR) > 127
+    naam2it = {it.naam: it for it in bib}
+    maskers = []
+    for p in res.plaatsingen:
+        h = p.houding
+        maskers.append(plaats(naam2it[p.naam], doel, h["theta"], h["t_mm"], h["spiegel"], foto.shape[:2]).astype(bool))
+    dxf = np.zeros(mat.shape, bool)
+    for m in maskers:
+        dxf |= m
+
+    overlay = foto.copy()
+    kleur_laag = np.zeros_like(foto)
+    for j, m in enumerate(maskers):
+        kleur_laag[m] = pf.KLEUREN[1 + j % (len(pf.KLEUREN) - 1)]
+    overlay = np.where(dxf[..., None], cv.addWeighted(foto, 0.45, kleur_laag, 0.55, 0), foto)
+    for j, (p, m) in enumerate(zip(res.plaatsingen, maskers)):
+        kleur = pf.KLEUREN[1 + j % (len(pf.KLEUREN) - 1)]
+        cont, _ = cv.findContours(m.astype(np.uint8), cv.RETR_CCOMP, cv.CHAIN_APPROX_NONE)
+        cv.drawContours(overlay, cont, -1, kleur, 3, cv.LINE_AA)
+
+    verschil = np.full(foto.shape, 255, np.uint8)
+    verschil[mat & dxf] = (150, 150, 150)
+    verschil[mat & ~dxf] = (40, 40, 230)     # rood: op de foto, niet in de DXF
+    verschil[~mat & dxf] = (230, 120, 30)    # blauw: in de DXF, niet op de foto
+
+    stats = []
+    k = np.ones((3, 3), np.uint8)
+    for j, (p, m) in enumerate(zip(res.plaatsingen, maskers)):
+        mm2 = 1 / doel ** 2
+        rond = cv.dilate(m.astype(np.uint8), k, iterations=int(round(0.3 * doel))) > 0  # 0,3 mm tolerantie
+        stats.append({"profiel": p.naam,
+                      "dxf_mm2": m.sum() * mm2,
+                      "dxf_op_foto_pct": 100 * (m & mat).sum() / m.sum(),
+                      "ontbreekt_mm2": (m & ~mat).sum() * mm2,
+                      "extra_binnen_0_3mm_mm2": (mat & ~m & rond & ~(dxf & ~m)).sum() * mm2})
+    rest = mat & ~dxf
+    for img in (overlay, verschil):
+        for j, (p, m) in enumerate(zip(res.plaatsingen, maskers)):
+            ys, xs = np.nonzero(m)
+            (tw, th), _ = cv.getTextSize(p.naam, cv.FONT_HERSHEY_SIMPLEX, 1.2, 3)
+            x, y = int(xs.mean() - tw / 2), int(ys.min() - 14)
+            cv.rectangle(img, (x - 5, y - th - 8), (x + tw + 5, y + 8), (0, 0, 0), -1)
+            cv.putText(img, p.naam, (x, y), cv.FONT_HERSHEY_SIMPLEX, 1.2, (255, 255, 255), 3, cv.LINE_AA)
+
+    # uitsnede rond de profielen + schaalbalk
+    ys, xs = np.nonzero(dxf | mat)
+    d = int(marge_mm * doel)
+    y0, y1 = max(ys.min() - d - 60, 0), min(ys.max() + d + 60, dxf.shape[0])
+    x0, x1 = max(xs.min() - d, 0), min(xs.max() + d, dxf.shape[1])
+    overlay, verschil = overlay[y0:y1, x0:x1].copy(), verschil[y0:y1, x0:x1].copy()
+    for img in (overlay, verschil):
+        _liniaal(img, doel, 30, img.shape[0] - 30)
+    leg = [("foto en DXF vallen samen", (150, 150, 150)), ("op de foto, niet in de DXF", (40, 40, 230)),
+           ("in de DXF, niet op de foto", (230, 120, 30))]
+    for i, (tekst, kl) in enumerate(leg):
+        y = 40 + 45 * i
+        cv.rectangle(verschil, (20, y - 25), (55, y + 5), kl, -1)
+        cv.putText(verschil, tekst, (70, y), cv.FONT_HERSHEY_SIMPLEX, 0.95, (0, 0, 0), 2, cv.LINE_AA)
+    return overlay, verschil, stats, float(rest.sum() / doel ** 2)
+
+
 def draai(uit: str, seed: int = 0, stil: bool = False) -> dict:
     os.makedirs(uit, exist_ok=True)
     t0 = time.perf_counter()
@@ -666,6 +750,10 @@ def draai(uit: str, seed: int = 0, stil: bool = False) -> dict:
     juist = sum(r["juist"] for r in rijen)
     schaalfout = res.schaal / sc.schaal - 1
     write_image(os.path.join(uit, "herkenning.png"), tekening(frontaal, res))
+    if res.plaatsingen:
+        overlay, verschil, _, _ = vergelijk_met_dxf(frontaal, vast, res, bib)
+        write_image(os.path.join(uit, "dxf_overlay.png"), overlay)
+        write_image(os.path.join(uit, "dxf_verschil.png"), verschil)
     if not stil:
         print(f"Bibliotheek: {len(bib)} profielen ({t_bib:.1f} s); herkenning {t_herk:.1f} s")
         for regel in res.log:
