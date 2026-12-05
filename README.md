@@ -157,6 +157,74 @@ Een referentie maak je door de echte contouren met een zwarte lijn op een witte 
 randstukjes op (F1 ≈ 0,05). Eerst ontruisen, dan pas contrast of verscherping. `combi_snel` en
 `combi_kwaliteit` geven de meest doorlopende contouren (7 à 9 randstukken).
 
+## Onderzoek: meerdere foto's combineren
+
+`onderzoek/meerdere_fotos.py` combineert meerdere opnames van dezelfde scène. Elke opname verandert
+één ding (licht, tijd, positie van de objecten) en levert zo informatie die in één foto ontbreekt.
+
+| Methode | Opnames | Wat je krijgt |
+|---|---|---|
+| `burst` | 2 of meer identiek | minder ruis (ideaal √N), na uitlijnen met ECC |
+| `achtergrond` | lege ondergrond + scène | voorgrondmasker (ΔE in Lab, drempel uit de ruis) |
+| `multiflash` | flits links, rechts, boven, onder (+ zonder flits) | dieptegrenzen (Raskar 2004): schaduwen langs dieptesprongen, opdruk telt niet mee |
+| `multiflash` met 3+ richtingen | dezelfde | ook photometric stereo: normaalkaart en vormranden |
+| `beweging` | voor en na een tikje tegen de tafel | grenzen tussen stukken die verschillend bewogen (optische flow, DIS) |
+
+Met `--leeg` erbij maakt `multiflash` of `beweging` ook meteen een segmentatie: één kleur per object.
+
+```bat
+.venv\Scripts\python onderzoek\meerdere_fotos.py burst f1.jpg f2.jpg f3.jpg
+.venv\Scripts\python onderzoek\meerdere_fotos.py achtergrond leeg.jpg scene.jpg
+.venv\Scripts\python onderzoek\meerdere_fotos.py multiflash --links L.jpg --rechts R.jpg --boven B.jpg --onder O.jpg --omgeving zonder.jpg --leeg leeg.jpg
+.venv\Scripts\python onderzoek\meerdere_fotos.py beweging voor.jpg na.jpg --leeg leeg.jpg
+.venv\Scripts\python onderzoek\meerdere_fotos.py --demo
+```
+
+**Opname.** Statief, alles manueel (belichting, focus, witbalans), niets aanraken tussen de opnames.
+*Links* betekent: de flits staat links van de lens zoals je het beeld bekijkt. Multi-flash werkt het best
+met de flits dicht bij de lens (smalle schaduwen, weinig eigen schaduw op gebogen vlakken);
+photometric stereo juist met lampen verder opzij (rond 45°). Zie de elevatiereeks hieronder.
+
+**Demo.** `--demo` maakt een gesimuleerde scène (`onderzoek/simulatie.py`, hoogtekaart met Lambert-
+shading en geworpen schaduwen): twee rakende kussens in exact dezelfde kleur, twee in elkaar gehaakte
+ringen in dezelfde kleur, een doosje met opdruk. Uitvoer in `demo_meerdere_fotos\`. Resultaat (640×480;
+*contact* = recall op de grenzen tussen twee objecten, *gescheiden* = objecten met IoU ≥ 0,8):
+
+| Variant | Foto's | F1 randen | Contact | Gem. IoU | Gescheiden | Segmenten |
+|---|---|---|---|---|---|---|
+| 1 foto (combi_snel) | 1 | 0,52 | 0,84 | 0,70 | 3/5 | 43 |
+| 1 foto, weinig licht | 1 | 0,55 | 0,90 | 0,75 | 4/5 | 40 |
+| burst van 3, weinig licht | 3 | 0,51 | 0,84 | 0,72 | 4/5 | 44 |
+| 1 foto + lege ondergrond | 2 | 0,41 | 0,84 | 0,70 | 3/5 | 39 |
+| multi-flash (85°) + leeg | 6 | 0,58 | 0,80 | 0,90 | 5/5 | 5 |
+| fotostereo (45°) + leeg | 6 | 0,40 | 0,97 | 0,92 | 5/5 | 5 |
+| beweging + leeg | 3 | 0,19 | 0,72 | 0,73 | 3/5 | 4 |
+| multi-flash + beweging + leeg | 8 | 0,58 | 0,95 | 0,86 | 4/5 | 6 |
+
+Over drie andere ruiszaden (`--seed 1..3`) blijft het beeld gelijk: fotostereo 5/5 (IoU 0,92),
+multi-flash 4 à 5/5 (IoU 0,90–0,91), één foto 3 à 4/5 met 40+ segmenten.
+
+**Elevatie van het licht** (zelfde scène, 4 richtingen):
+
+| Elevatie | Multi-flash F1 | Multi-flash contact | Fotostereo: mediane normaalfout |
+|---|---|---|---|
+| 45° | 0,10 | 0,12 | 1,4° |
+| 70° | 0,40 | 0,43 | 2,5° |
+| 80° | 0,62 | 0,58 | 4,6° |
+| 85° | 0,75 | 0,74 | 9,0° |
+| 88° | 0,72 | 0,68 | 21,2° |
+
+**Bevindingen (simulatie, voorzichtig te lezen).**
+- Meerdere *verschillende* opnames winnen het van één foto: 5 echte segmenten in plaats van 40+, en
+  IoU 0,90–0,92 in plaats van 0,70.
+- Photometric stereo was de betrouwbaarste methode om objecten te scheiden; multi-flash geeft de
+  netste dunne contour. Ze vragen tegengestelde lamphoeken: kies per toepassing, of gebruik twee lampensets.
+- Een burst haalt de ruis weg (+5,4 dB bij 3 foto's), maar scheidt geen objecten: de randen waren niet door ruis beperkt.
+- Beweging werkt waar objecten textuur hebben; op de egale ringen faalt de optische flow.
+- De lege ondergrond geeft een goed masker (IoU 0,90) en houdt het gat van een ring open.
+- De parameters zijn afgesteld op deze ene gesimuleerde scène, die mat is en geen spiegelingen heeft.
+  Echte foto's zijn de volgende test.
+
 ## Beperkingen
 
 - **BM3D** zit niet in de standaard pip-versie van OpenCV (het is een *nonfree*-algoritme). De knop staat
@@ -173,7 +241,7 @@ main.py                 start de app
 fotolab/operations.py   alle bewerkingen + parameterdefinities (knoppen worden hieruit opgebouwd)
 fotolab/session.py      werkbeeld, geschiedenis, voorbeeld, opslaan (los van de interface)
 fotolab/app.py          Tkinter-interface
-onderzoek/              losse onderzoeksscripts (contouren_vergelijken.py)
+onderzoek/              onderzoeksscripts: contouren_vergelijken.py, meerdere_fotos.py, simulatie.py
 tests/                  pytest-tests
 ```
 
