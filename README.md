@@ -306,7 +306,11 @@ andere maat; vleugel met wanden van 1,4 mm; koker 60×45; hoekprofiel 40×20).
 Resultaat op 4 ruiszaden: **8/8 profielen juist herkend**, schaal 3,983–3,989 px/mm (echt 4,000; fout
 −0,3 à −0,4 %). Met alleen de vector (zonder schaal): 1 à 3 van 8. Vleugel, tussenstijl en U-profiel
 worden gevonden via de hoeken in mm, uit segmenten waarin ze met een ander profiel samenzaten.
-`herkenning.png` toont elk herkend profiel met zijn DXF-contour in kleur.
+`herkenning.png` toont elk herkend profiel met zijn DXF-contour in kleur. Daarnaast herschaalt het script de
+foto met de gevonden schaal naar 10 px/mm (zoals de DXF-maskers): `dxf_overlay.png` legt de maskers erop,
+`dxf_verschil.png` trekt ze af (grijs = samen, rood = alleen op de foto, blauw = alleen in de DXF). Op de
+testscène ligt 99,3–99,9 % van elk masker op de foto; wat overblijft zijn de dichtingen (niet in een DXF)
+en een randje van gemiddeld 0,23 mm door de vervaging bij 4 px/mm.
 
 Bevindingen:
 - De vector alleen onderscheidt geen vormen die alleen in maat verschillen (kader / kader 105 %) en hier
