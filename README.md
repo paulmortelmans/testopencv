@@ -406,6 +406,16 @@ het profiel meteen herkend kan worden. **Alleen berekenen** slaat niets op (offl
 (`klant_gebruiker.rol = 'beheerder'`) of de service-role key. Een lezer krijgt een duidelijke fout en er blijft niets
 achter.
 
+Iemand beheerder maken (SQL Editor van Supabase; de waarden `'lezer'` en `'beheerder'` zijn vast, de kolom aanvaardt
+geen andere). Daarna in de app afmelden en opnieuw aanmelden.
+
+```sql
+UPDATE public.klant_gebruiker
+SET rol = 'beheerder'
+WHERE user_id = (SELECT id FROM auth.users WHERE email = 'naam@voorbeeld.be')
+  AND klant_id = (SELECT id FROM public.klant WHERE code = 'reynaers');
+```
+
 ## Beperkingen
 
 - **BM3D** zit niet in de standaard pip-versie van OpenCV (het is een *nonfree*-algoritme). De knop staat

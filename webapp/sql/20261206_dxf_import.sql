@@ -183,3 +183,9 @@ $$;
 
 revoke execute on function public.importeer_dxf_profiel(uuid, jsonb, jsonb, jsonb, jsonb, jsonb, jsonb, boolean) from public, anon;
 grant execute on function public.importeer_dxf_profiel(uuid, jsonb, jsonb, jsonb, jsonb, jsonb, jsonb, boolean) to authenticated, service_role;
+
+comment on function public.importeer_dxf_profiel(uuid, jsonb, jsonb, jsonb, jsonb, jsonb, jsonb, boolean) is
+  'Web-app (testopencv/webapp, tab DXF opladen): bronbestand, profiel, profiel_geometrie, profiel_onderdeel, '
+  'profiel_kenmerken en profiel_descriptor (vorm_v1_ocv) in een transactie. Alleen beheerder van de klant of service role.';
+comment on function private.is_beheerder(uuid) is 'Waar als de aangemelde gebruiker beheerder is van de klant, of de service role.';
+comment on function private.is_beheerder_code(text) is 'Waar als de aangemelde gebruiker beheerder is van de klant met deze code (voor Storage-policies).';
