@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Profielherkenning en DXF-bibliotheek</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='1' y='1' width='14' height='14' rx='2' fill='none' stroke='%231f5fbf' stroke-width='2'/%3E%3Crect x='5' y='5' width='6' height='6' fill='%231f5fbf'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<header class="kop">
+  <div>
+    <h1>Profielherkenning</h1>
+    <p class="sub">Kopzichtfoto's van aluminium profielen herkennen met de DXF-bibliotheek in Supabase</p>
+  </div>
+  <nav id="weergaven" class="weergaven" role="tablist" hidden>
+    <button role="tab" data-weergave="foto" aria-selected="true">Foto herkennen</button>
+    <button role="tab" data-weergave="dxf" aria-selected="false">DXF opladen</button>
+  </nav>
+  <div id="verbinding" class="verbinding"></div>
+</header>
+
+<section id="aanmelden" class="kaart aanmelden" hidden>
+  <h2>Aanmelden bij Supabase</h2>
+  <p class="uitleg">Meld je aan met je Supabase-account. Je ziet alleen de profielen van de klanten waar je toegang toe hebt.</p>
+  <form id="aanmeldform">
+    <label>E-mail <input type="email" name="email" autocomplete="username" required></label>
+    <label>Wachtwoord <input type="password" name="wachtwoord" autocomplete="current-password" required></label>
+    <button type="submit" class="hoofd">Aanmelden</button>
+    <p id="aanmeldfout" class="fout" hidden></p>
+  </form>
+</section>
+
+<main id="werk" class="werk" hidden>
+  <aside class="zijkant">
+    <section class="kaart">
+      <h2>Foto opladen</h2>
+      <form id="uploadform">
+        <label class="sleep" id="sleepzone">
+          <input type="file" name="frontaal" id="frontaal" accept="image/*" required>
+          <span class="sleep-tekst" id="sleeptekst"><b>Kies of sleep de foto</b><br>frontaal belicht, camera recht boven de kopse kanten</span>
+          <img id="voorbeeld" alt="" hidden>
+        </label>
+        <details class="extra">
+          <summary>Extra opnames (optioneel)</summary>
+          <p class="uitleg">Vanaf hetzelfde statief, niets verschuiven. Met de vier lampfoto's scheidt de app polyamide en kamers betrouwbaarder.</p>
+          <label>Lege werkbank <input type="file" name="leeg" accept="image/*"></label>
+          <label>Alleen omgevingslicht <input type="file" name="omgeving" accept="image/*"></label>
+          <label>Lamp links <input type="file" name="links" accept="image/*"></label>
+          <label>Lamp rechts <input type="file" name="rechts" accept="image/*"></label>
+          <label>Lamp boven <input type="file" name="boven" accept="image/*"></label>
+          <label>Lamp onder <input type="file" name="onder" accept="image/*"></label>
+        </details>
+        <button type="submit" class="hoofd" id="herkenknop">Herkennen</button>
+      </form>
+    </section>
+
+    <section class="kaart">
+      <h2>Testfoto</h2>
+      <p class="uitleg">Een gesimuleerde kopzichtfoto met de echte DXF-geometrie uit de bibliotheek, in willekeurige houdingen. Twee profielen staan tegen elkaar.</p>
+      <form id="demoform" class="rij">
+        <label>Profielen <select name="aantal"><option>2</option><option>3</option><option>4</option><option selected>5</option><option>6</option></select></label>
+        <label class="vink"><input type="checkbox" name="volledige_set"> 7 opnames</label>
+        <button type="submit">Maak en herken</button>
+      </form>
+    </section>
+
+    <section class="kaart">
+      <h2>Bibliotheek <span id="klant" class="klein"></span></h2>
+      <div id="bibliotheek"></div>
+      <div id="bewaarvak" hidden>
+        <p class="uitleg" id="bewaartekst"></p>
+        <button id="bewaarknop">Vectoren bewaren in Supabase</button>
+      </div>
+      <p id="bibmelding" class="uitleg" hidden></p>
+      <button id="herlaadknop" class="licht">Bibliotheek herladen</button>
+    </section>
+
+    <section class="kaart" id="vorigevak" hidden>
+      <h2>Zoekacties</h2>
+      <ul id="vorige" class="vorige"></ul>
+    </section>
+  </aside>
+
+  <section class="hoofdvak">
+    <section class="kaart" id="leeg-vak">
+      <h2>Nog geen zoekactie</h2>
+      <p class="uitleg">Laad links een foto op of maak een testfoto. Hier verschijnen de stappen van de zoektocht, de foto met de herkende profielen en het overzicht per artikel.</p>
+    </section>
+
+    <section class="kaart" id="stappenvak" hidden>
+      <div class="kaartkop">
+        <h2>Zoektocht <span id="taaktitel" class="klein"></span></h2>
+        <span id="taakstatus" class="badge"></span>
+      </div>
+      <ol id="stappen" class="stappen"></ol>
+      <p id="taakfout" class="fout" hidden></p>
+    </section>
+
+    <section class="kaart" id="resultaatvak" hidden>
+      <div class="kaartkop">
+        <h2>Herkende profielen</h2>
+        <span id="samenvatting" class="klein"></span>
+      </div>
+      <p id="opmerking" class="opmerking" hidden></p>
+      <table class="tabel" id="profieltabel">
+        <thead><tr><th></th><th>Artikelnummer</th><th>Omschrijving</th><th class="getal">Aantal</th><th>Op de foto</th><th>DXF</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <div class="beeldvak">
+        <div id="beeldtabs" class="tabs" role="tablist"></div>
+        <div class="beeld"><img id="beeld" alt="resultaat"></div>
+      </div>
+      <details class="extra" id="detailvak">
+        <summary>Details per profiel</summary>
+        <table class="tabel klein" id="detailtabel">
+          <thead><tr><th>Nr</th><th>Artikelnummer</th><th>Gevonden via</th><th class="getal">Overlay</th><th class="getal">Randafstand</th><th class="getal">Op foto</th><th class="getal">Hoek</th><th class="getal">Vector</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </details>
+    </section>
+  </section>
+</main>
+
+<main id="dxfwerk" class="werk" hidden>
+  <aside class="zijkant">
+    <section class="kaart">
+      <h2>DXF opladen</h2>
+      <p class="uitleg">Een doorsnede als DXF. De app leest de blokken en arceringen, berekent de kenmerken en de vormvector vorm_v1 en schrijft alles naar Supabase.</p>
+      <form id="dxfform">
+        <label class="sleep" id="dxfzone">
+          <input type="file" name="dxf" id="dxfbestand" accept=".dxf" required>
+          <span class="sleep-tekst" id="dxftekst"><b>Kies of sleep een DXF</b><br>ASCII-DXF, één profiel per bestand</span>
+        </label>
+        <div class="velden2">
+          <label>Artikelnummer <input type="text" name="artikelnummer" id="dxfartikel" placeholder="uit de bestandsnaam"></label>
+          <label>Leverancier <input type="text" name="leverancier" id="dxfleverancier" placeholder="Reynaers"></label>
+          <label>Serie <input type="text" name="serie" placeholder="(geen)"></label>
+          <label>Variant <select name="variant"><option value="">(geen)</option><option>links</option><option>rechts</option></select></label>
+        </div>
+        <label>Omschrijving <input type="text" name="omschrijving" id="dxfomschrijving" placeholder="Uit DXF …"></label>
+        <details class="extra">
+          <summary>Meer velden</summary>
+          <label>Ontvangen van <input type="text" name="ontvangen_van"></label>
+          <label>Opmerking <input type="text" name="opmerking"></label>
+          <label>Eenheid van de tekening
+            <select name="eenheid"><option value="auto">automatisch ($INSUNITS, anders mm)</option>
+              <option value="4">mm</option><option value="5">cm</option><option value="6">m</option><option value="1">inch</option></select></label>
+        </details>
+        <label class="vink"><input type="checkbox" name="vervang" checked> Bestaand profiel: nieuwe geometrie wordt de actieve</label>
+        <label class="vink"><input type="checkbox" name="alleen_berekenen" id="dxfalleen"> Alleen berekenen, niets opslaan</label>
+        <p id="dxfschrijfinfo" class="uitleg klein" hidden></p>
+        <button type="submit" class="hoofd" id="dxfknop">Berekenen en opslaan</button>
+      </form>
+    </section>
+    <section class="kaart" id="dxfvorigevak" hidden>
+      <h2>Eerdere imports</h2>
+      <ul id="dxfvorige" class="vorige"></ul>
+    </section>
+  </aside>
+
+  <section class="hoofdvak">
+    <section class="kaart" id="dxfleeg">
+      <h2>Nog geen DXF opgeladen</h2>
+      <p class="uitleg">Laad links een DXF op. Links verschijnt de berekening stap voor stap, rechts zie je de databasevelden die gevuld worden, tabel per tabel: eerst berekend, daarna opgeslagen in Supabase.</p>
+    </section>
+    <div class="tweeluik" id="dxfvakken" hidden>
+      <section class="kaart" id="dxfberekening">
+        <div class="kaartkop">
+          <h2>Berekening <span id="dxftitel" class="klein"></span></h2>
+          <span id="dxfstatus" class="badge"></span>
+        </div>
+        <ol id="dxfstappen" class="stappen"></ol>
+        <p id="dxffout" class="fout" hidden></p>
+        <div id="dxfvectorvak" hidden>
+          <h3>Vormvector vorm_v1 <span class="klein">232 waarden in 10 blokken, genormaliseerd</span></h3>
+          <div id="dxfvector" class="vector"></div>
+        </div>
+        <div id="dxfbeeldvak" hidden>
+          <h3>Doorsnede <span class="klein">oranje buitenschaal · blauw binnenschaal · zwart polyamide · lichtblauw kamers</span></h3>
+          <div class="beeld licht"><img id="dxfbeeld" alt="doorsnede"></div>
+        </div>
+      </section>
+      <section class="kaart" id="dxfdatabase">
+        <div class="kaartkop">
+          <h2>Databasevelden</h2>
+          <span class="legenda"><span class="veldstatus berekend">berekend</span><span class="veldstatus opgeslagen">opgeslagen</span></span>
+        </div>
+        <div id="dxftabellen"></div>
+      </section>
+    </div>
+  </section>
+</main>
+
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+<script src="{{ url_for('static', filename='dxf.js') }}"></script>
+</body>
+</html>

@@ -1,0 +1,52 @@
+"""Instellingen uit de omgeving of uit een .env-bestand naast de repository (nooit in git)."""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+
+from . import ROOT
+
+
+def lees_env(pad: str) -> dict[str, str]:
+    uit = {}
+    if not os.path.exists(pad):
+        return uit
+    with open(pad, encoding="utf-8") as f:
+        for regel in f:
+            regel = regel.strip()
+            if not regel or regel.startswith("#") or "=" not in regel:
+                continue
+            k, v = regel.split("=", 1)
+            uit[k.strip()] = v.strip().strip('"').strip("'")
+    return uit
+
+
+@dataclass
+class Config:
+    supabase_url: str = ""
+    supabase_key: str = ""          # publieke sleutel (publishable of anon)
+    service_key: str = ""           # optioneel, geheim: omzeilt RLS
+    email: str = ""                 # optioneel: automatisch aanmelden
+    wachtwoord: str = ""
+    klant: str = ""                 # klantcode, bv. reynaers (leeg = de eerste met toegang)
+    poort: int = 5000
+    max_zijde: int = 2000           # foto's worden voor de verwerking verkleind tot deze grootte
+
+    @property
+    def offline(self) -> bool:
+        return not self.supabase_url
+
+
+def laad(pad: str | None = None) -> Config:
+    env = lees_env(pad or os.path.join(ROOT, ".env"))
+    env.update({k: v for k, v in os.environ.items() if k.startswith(("SUPABASE_", "HERKENNING_"))})
+    return Config(
+        supabase_url=env.get("SUPABASE_URL", ""),
+        supabase_key=env.get("SUPABASE_KEY", ""),
+        service_key=env.get("SUPABASE_SERVICE_KEY", ""),
+        email=env.get("SUPABASE_EMAIL", ""),
+        wachtwoord=env.get("SUPABASE_WACHTWOORD", ""),
+        klant=env.get("SUPABASE_KLANT", ""),
+        poort=int(env.get("HERKENNING_POORT", "5000")),
+        max_zijde=int(env.get("HERKENNING_MAX_ZIJDE", "2000")),
+    )
