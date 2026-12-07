@@ -285,11 +285,12 @@ def _bank_albedo(vorm, rng):
     return np.dstack([bank * 0.96, bank * 0.98, bank * 1.02]).astype(np.float32)
 
 
-def bouw_scene(breedte_mm=400, hoogte_mm=300, schaal=4.0, seed=0) -> ProfielScene:
+def bouw_scene(breedte_mm=400, hoogte_mm=300, schaal=4.0, seed=0, opstelling=None) -> ProfielScene:
+    """opstelling(schaal, vorm) -> list[Plaatsing] (mm); standaard de acht testprofielen."""
     rng = np.random.default_rng(seed)
     ss = 2
     vorm2 = (int(hoogte_mm * schaal * ss), int(breedte_mm * schaal * ss))
-    plaatsingen = standaard_opstelling(schaal * ss, vorm2)
+    plaatsingen = (opstelling or standaard_opstelling)(schaal * ss, vorm2)
 
     label2 = np.zeros(vorm2, np.uint8)
     mat2 = np.zeros(vorm2, np.uint8)

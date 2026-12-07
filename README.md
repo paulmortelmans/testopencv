@@ -322,6 +322,154 @@ Bevindingen:
   Op één testzaad verklaarde de foute schaal (−5 %) toch 7 van de 8 profielen tegen 8 voor de juiste: de
   marge is klein, dus een vaste opstelling of een referentiemaat blijft een goede veiligheid.
 
+## Web-app: profielen herkennen met Supabase
+
+`webapp/` is een web-interface rond `onderzoek/herkenning.py`. Je laadt een kopzichtfoto op en volgt de stappen
+van de zoektocht live. Elk herkend profiel wordt op de foto aangeduid (DXF in kleur en een nummer) en komt in een
+overzicht met artikelnummer, omschrijving en aantal, met een link naar de DXF in Supabase Storage.
+
+**Starten (Windows):** kopieer `.env.example` naar `.env`, vul de publieke sleutel in en dubbelklik
+**`start_web.bat`**. De app opent op `http://127.0.0.1:5000`. Handmatig: `.venv\Scripts\python -m webapp`.
+Zonder `SUPABASE_URL` draait de app offline met de testbibliotheek uit `tests/data`: twee verzonnen profielen
+(`tests/voorbeeld_dxf.py`, opnieuw te maken met `python tests/data/maak_testbibliotheek.py`). Er staan bewust geen
+tekeningen of geometrie van een fabrikant in deze (publieke) repository.
+
+**Aanmelden.** Met je Supabase-account (e-mail en wachtwoord, in de browser of in `.env`): RLS bepaalt welke
+klant en profielen je ziet. Of met `SUPABASE_SERVICE_KEY` in `.env` (geheim, alleen lokaal).
+
+**Opnames.** Eén foto volstaat: frontaal belicht, camera recht boven de kopse kanten. Optioneel, vanaf hetzelfde
+statief: lege werkbank, alleen omgevingslicht en vier lampfoto's (links, rechts, boven, onder, schuin licht).
+Met de vier lampfoto's scheidt de app polyamide en (holle) kamers via de schaduwen; met één foto via de grijswaarden
+(aluminium helder, polyamide zwarter dan de werkbank, een strip is smal). Grote foto's worden voor de verwerking
+verkleind tot 2000 px (`HERKENNING_MAX_ZIJDE`). Met **Testfoto** maakt de app een gesimuleerde foto met de echte
+DXF-geometrie uit de bibliotheek.
+
+**Wat de app in Supabase gebruikt** (`webapp/sql/20261206_herkenning_vorm_v1_ocv.sql`, toegepast op provision-dev):
+
+| Object | Rol |
+|---|---|
+| `profiel_bibliotheek(klant)` | profiel, omschrijving, actieve geometrie als GeoJSON (mm), rollen van de delen, kenmerken, bronbestand (DXF in Storage), vector |
+| `descriptor_versie` `vorm_v1_ocv` | eigen versie naast de prototypeversie `vorm_v1`: zelfde blokken en gewichten, berekend met `onderzoek/descriptor.py`, dus vergelijkbaar met fotosegmenten |
+| index `profiel_descriptor_vorm_v1_ocv_hnsw` | HNSW op cosinusafstand voor `vorm_v1_ocv` |
+| `zoek_profielen_vorm_v1_ocv(...)` | kandidaten op vector, met filters op beeldverhouding (±15 %) of breedte en hoogte in mm (±8 %) |
+| `bewaar_profiel_descriptor(...)` | vector bewaren: alleen beheerder van de klant of service role, nooit `vorm_v1` |
+| Storage `bronbestanden` | de originele DXF, via een ondertekende link (10 minuten) |
+
+De rol van elk deel (aluminium of polyamide) komt uit `profiel_onderdeel` als die gevuld is, anders uit
+`kwaliteit.onderdelen` (zelfde volgorde als de delen van de samengestelde geometrie). Profielen zonder actuele vector
+in Supabase worden lokaal vergeleken en samengevoegd met de resultaten van de index; een beheerder kan hun vector
+met één klik bewaren.
+
+**De stappen in de interface:** opnames inlezen → segmentatie → vector per segment → kandidaten in Supabase (vector +
+beeldverhouding) → overlay met vrije schaal (ankerpunten) → gedeelde schaal → op maat zoeken in Supabase (breedte en
+hoogte) → samengevoegde segmenten via hoeken in mm → schaal herschatten → DXF op de foto tekenen.
+Verschillen met het onderzoeksscript: tot 8 kandidaten in plaats van 5 en een ankerpunt mag een vectorafstand tot
+0,6 hebben (was 0,35). Bij de echte Reynaers-profielen is de overlay veel scherper dan de vector (overlay 0,99,
+randafstand 0,4 px bij vectorafstand 0,41); de overlay en de randafstand blijven even streng.
+
+**Resultaat in simulatie** (5 profielen 008.0192.XX en 008.0525.XX, waarvan twee tegen elkaar, 5 ruiszaden):
+5/5 juist met één foto en 5/5 met de volledige set, schaal binnen 0,3 %. Echte foto's zijn de volgende test.
+Bekend: de holte in de polyamide strips van 008.0525.XX is op één foto niet van de strip te onderscheiden en telt
+als "niet verklaard" materiaal.
+
+## Web-app: DXF opladen
+
+Tab **DXF opladen** in dezelfde web-app. Je laadt een DXF-doorsnede op en volgt twee vakken naast elkaar:
+
+- **Berekening**: elke stap met al zijn meldingen (DXF lezen, onderdelen en rollen, rasteren, kenmerken, vorm_v1 per
+  blok, vergelijken met de bibliotheek, Storage, database), daaronder de vector als staafjes per blok en de doorsnede.
+- **Databasevelden**: per tabel (`Storage`, `bronbestand`, `profiel`, `profiel_geometrie`, `profiel_onderdeel`,
+  `profiel_kenmerken`, `profiel_descriptor`) elk veld met zijn waarde en uitleg. Een veld is eerst *berekend* en na het
+  wegschrijven *opgeslagen*, met wat Supabase teruggeeft (id's, `aspect`, `gewicht_alu_kg_m`).
+
+**DXF lezen** (`webapp/dxf_lezer.py`, Python-versie van de DXF-kern van de profielviewer, zonder extra pakketten):
+blokken (genest), LINE, ARC, CIRCLE, ELLIPSE, (LW)POLYLINE met bulge, SPLINE en HATCH. Lijnen op de profiellaag
+(`RI-PROFILE`) worden per blok tot gesloten lussen gekoppeld en genest (gaten = kamers). De rol per onderdeel volgt
+`klant_dxf_regel` in dezelfde volgorde als `dxf_rol()`: eerst de arceringslaag (`RI-HATCH-PI` = polyamide), dan de
+bloknaam (`0E5%` buitenschaal, `0I5%` binnenschaal), anders aluminium. Eenheid uit `$INSUNITS` (0 = mm).
+Op de twee Reynaers-DXF's geeft dat exact dezelfde onderdelen, rollen en oppervlaktes als de profielviewer.
+
+**Berekenen:** de onderdelen gaan als GeoJSON door `bibliotheek.profiel_uit_rij()` en `herkenning.rasteriseer_profiel()`,
+dus precies hetzelfde raster (10 px/mm) als de herkenning gebruikt. Daarop `descriptor.vorm_v1()` (232 waarden) en
+`descriptor.kenmerken()`. `profiel_kenmerken` komt waar het kan exact uit de DXF (breedte en hoogte = grootste en
+kleinste zijde van het kader, oppervlaktes uit de veelhoeken); omtrek, wanddikte (5e percentiel, mediaan, 95e
+percentiel), kamers en de kamergraaf uit het raster.
+
+**Opslaan** gebeurt in twee delen: de DXF in Storage (`bronbestanden/<klant>/dxf/<leverancier>/<serie>/<naam>-<sha8>.dxf`,
+niet opnieuw als dezelfde sha256 er al staat) en daarna `importeer_dxf_profiel()`, dat alle tabellen in één transactie
+vult. Mislukt die, dan haalt de app het net opgeladen bestand weer weg. Bestaat het artikelnummer al, dan worden de
+profielvelden bijgewerkt en wordt de nieuwe geometrie de actieve (de oude blijft, inactief). De vector komt in versie
+`vorm_v1_ocv`; de prototypevectoren `vorm_v1` worden nooit overschreven. Na het opslaan herlaadt de bibliotheek, zodat
+het profiel meteen herkend kan worden. **Alleen berekenen** slaat niets op (offline altijd zo).
+
+**Rechten** (`webapp/sql/20261206_dxf_import.sql`, toegepast op provision-dev): opslaan mag een *beheerder* van de klant
+(`klant_gebruiker.rol = 'beheerder'`) of de service-role key. Een lezer krijgt een duidelijke fout en er blijft niets
+achter.
+
+Iemand beheerder maken (SQL Editor van Supabase; de waarden `'lezer'` en `'beheerder'` zijn vast, de kolom aanvaardt
+geen andere). Daarna in de app afmelden en opnieuw aanmelden.
+
+```sql
+UPDATE public.klant_gebruiker
+SET rol = 'beheerder'
+WHERE user_id = (SELECT id FROM auth.users WHERE email = 'naam@voorbeeld.be')
+  AND klant_id = (SELECT id FROM public.klant WHERE code = 'reynaers');
+```
+
+## Web-app in GitHub Codespaces
+
+Zonder iets te installeren: de app draait in een Codespace (een computer in de cloud van GitHub) en start vanzelf.
+De instellingen staan in `.devcontainer/`.
+
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/paulmortelmans/testopencv?ref=dxf-import)
+
+1. Op GitHub: **Code** → tab **Codespaces** → **Create codespace on dxf-import** (of op `main` na het samenvoegen),
+   of klik op de knop hierboven.
+2. De eerste keer worden de pakketten geïnstalleerd (enkele minuten). Daarna start de app in de terminal *app* en
+   opent ze in een nieuw tabblad. Gebeurt dat niet: tabblad **PORTS** → poort 8000 *Profielherkenning* → rechtsklik →
+   **Open in Browser**.
+3. Meld je aan met je Supabase-account. Opslaan kan, zoals altijd, alleen een beheerder van de klant.
+
+**Delen.** De link van poort 8000 is standaard privé: alleen jij (aangemeld op GitHub) kan ze openen. Om ze aan
+iemand anders te geven: rechtsklik op de poort → **Port Visibility** → **Public**, en kopieer de link. Iedereen met de
+link ziet dan het aanmeldscherm; zonder Supabase-account kan je niets.
+
+**Let op.** Een Codespace stopt na 30 minuten zonder activiteit; de link werkt dan niet meer tot je de Codespace
+opnieuw opent (github.com → **Codespaces**). Een gratis GitHub-account heeft 120 core-uren per maand, dat is 60 uur
+met de standaardcomputer van 2 cores. Een Codespace die je niet meer nodig hebt, verwijder je op github.com/codespaces.
+Voor een vaste link die altijd werkt: zie hieronder (Render).
+
+## Web-app online (Render)
+
+Dezelfde app kan op een server draaien, zodat je ze met een gewone link opent (ook Hans, zonder `start_web.bat`).
+Daarvoor staan in de repository een `Dockerfile`, `requirements-server.txt` (OpenCV zonder schermbibliotheken,
+gunicorn) en een Render-blueprint `render.yaml`.
+
+**Eenmalig instellen**
+
+1. Maak een account op [render.com](https://render.com) en koppel je GitHub-account.
+2. Render → **New** → **Blueprint** → kies de repository `testopencv` en de branch (`main`, of `dxf-import` zolang
+   pull request #3 niet samengevoegd is).
+3. Render vraagt `SUPABASE_KEY`: plak de publieke sleutel (`sb_publishable_...`, Supabase → Project Settings → API Keys).
+   `HERKENNING_GEHEIM` maakt Render zelf aan.
+4. **Apply**. Na het bouwen (eerste keer ±5 minuten) staat de app op `https://profielherkenning.onrender.com`
+   (of een gelijkaardige naam die Render toont).
+
+Elke push naar de gekozen branch zet automatisch een nieuwe versie online.
+
+**Wat anders is dan lokaal** (`HERKENNING_SERVER=1`)
+
+- Elke browser krijgt zijn eigen sessie: wie zich aanmeldt, ziet alleen zijn eigen aanmelding, bibliotheek en
+  zoekacties. Een sessie zonder activiteit vervalt na 12 uur. Na een herstart van de server meld je je opnieuw aan.
+- De service-role key wordt op de server nooit gebruikt, ook niet als hij ingesteld is: opslaan kan alleen wie als
+  beheerder van de klant is aangemeld.
+- Sessiecookies alleen over https (`HERKENNING_HTTPS=0` om de serverversie lokaal zonder https te proberen).
+- `/gezond` voor de controle van Render.
+
+**Kosten en geheugen.** Het gratis plan slaapt na 15 minuten zonder bezoek; de eerste aanvraag daarna duurt ongeveer
+een minuut. Een betaald plan blijft altijd aan. De herkenning op grote foto's vraagt het meeste geheugen; krijg je
+fouten door geheugengebrek, verklein dan `HERKENNING_MAX_ZIJDE` (bv. 1600) of kies een plan met meer geheugen.
+
 ## Beperkingen
 
 - **BM3D** zit niet in de standaard pip-versie van OpenCV (het is een *nonfree*-algoritme). De knop staat
@@ -340,6 +488,9 @@ fotolab/session.py      werkbeeld, geschiedenis, voorbeeld, opslaan (los van de 
 fotolab/app.py          Tkinter-interface
 onderzoek/              onderzoeksscripts: contouren_vergelijken.py, meerdere_fotos.py, simulatie.py,
                         profielen.py, profielen_testen.py, descriptor.py, herkenning.py
+webapp/                 web-app (Flask): app.py, taak.py (stappen), segmentatie.py, bibliotheek.py
+                        (Supabase-geometrie, vectoren, zoeker), supabase_client.py, demo.py, sql/,
+                        dxf_lezer.py (DXF inlezen), dxf_import.py (DXF berekenen en opslaan)
 tests/                  pytest-tests
 ```
 

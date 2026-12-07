@@ -459,14 +459,51 @@ def _consensus(hypothesen, info, n_max: int = 3):
     return uit
 
 
-def _plaats_alles(info, bib, schaal, segm, anker_score, max_chamfer, log):
+class LokaleZoeker:
+    """Kandidaten zoeken in een bibliotheek in het geheugen (cosinusafstand + beeldverhouding).
+
+    Een andere zoeker (bv. via de HNSW-index in Supabase) heeft dezelfde twee methodes:
+      op_vorm(v, aspect)                -> (volgorde van bibliotheekindices, afstanden voor alle items)
+      op_maat(v, breedte_mm, hoogte_mm) -> lijst (index, afstand) of None (= de kandidaten van op_vorm)
+    Afstanden die de zoeker niet kent, zijn inf."""
+
+    def __init__(self, bib: list[Item], top_k: int = 5, aspect_tol: float = 0.15):
+        self.bib, self.top_k, self.aspect_tol = bib, top_k, aspect_tol
+
+    def op_vorm(self, v: np.ndarray, aspect: float):
+        afst = np.array([ds.afstand(v, it.vector) for it in self.bib])
+        asp_lib = np.array([it.kenm["breedte_mm"] / it.kenm["hoogte_mm"] for it in self.bib])
+        ok = np.abs(asp_lib / aspect - 1) < self.aspect_tol
+        volgorde = [int(i) for i in np.argsort(afst) if ok[i]][:self.top_k] or \
+            [int(i) for i in np.argsort(afst)[:self.top_k]]
+        return volgorde, afst
+
+    def op_maat(self, v: np.ndarray, breedte_mm: float, hoogte_mm: float):
+        return None
+
+
+def _geen_melding(stap: str, tekst: str, status: str = "bezig") -> None:
+    pass
+
+
+def _plaats_alles(info, bib, schaal, segm, anker_score, max_chamfer, log, zoeker=None, melding=_geen_melding):
     """Stappen 5 en 6 bij een gegeven schaal."""
     plaatsingen = []
     rest = {}
     k5 = np.ones((5, 5), np.uint8)
     for s, d in info.items():
         beste = None
-        for i in d["kand"]:
+        kand = list(d["kand"])
+        if zoeker is not None:
+            extra = zoeker.op_maat(d["v"], max(d["wh_px"]) / schaal, min(d["wh_px"]) / schaal)
+            if extra is not None:
+                for i, a in extra:
+                    d["afst"][i] = min(d["afst"][i], a)
+                kand = [i for i, _ in extra] + [i for i in kand if i not in {j for j, _ in extra}]
+                melding("maat", f"segment {s}: {max(d['wh_px']) / schaal:.1f} x {min(d['wh_px']) / schaal:.1f} mm, "
+                                f"{len(extra)} kandidaat/kandidaten op maat"
+                                + (f" ({', '.join(bib[i].naam for i, _ in extra[:3])})" if extra else ""))
+        for i in kand:
             it = bib[i]
             s_seg = np.sqrt(_gevuld(d["mat"]).sum() / it.gevuld_mm2)
             if abs(s_seg / schaal - 1) > 0.08:
@@ -479,12 +516,15 @@ def _plaats_alles(info, bib, schaal, segm, anker_score, max_chamfer, log):
             sc_, i, h = beste
             m = plaats(bib[i], schaal, h["theta"], h["t_mm"], h["spiegel"], segm.shape)
             plaatsingen.append(Plaatsing(bib[i].naam, schaal, h, m, "vector + schaal", s, sc_, d["afst"][i]))
+            melding("maat", f"segment {s}: {bib[i].naam} geplaatst (overlay {sc_:.2f}, "
+                            f"randafstand {h['chamfer']:.2f} px)")
             mat = (mat & (cv.dilate(m, k5) == 0)).astype(np.uint8)
             mat = cv.morphologyEx(mat, cv.MORPH_OPEN, np.ones((3, 3), np.uint8))
         if mat.sum() > 0.5 * min(it.opp_mm2 for it in bib) * schaal ** 2:
             rest[s] = mat
 
     for s, mat in rest.items():
+        melding("hoeken", f"segment {s}: {mat.sum() / schaal ** 2:.0f} mm² nog niet verklaard, zoeken op hoeken in mm")
         for _ in range(4):
             if mat.sum() < 0.5 * min(it.opp_mm2 for it in bib) * schaal ** 2:
                 break
@@ -522,11 +562,14 @@ def _plaats_alles(info, bib, schaal, segm, anker_score, max_chamfer, log):
                 if verfijnd:
                     b = max(verfijnd, key=lambda v: v[0])
                     log.append(f"segment {s}: beste kandidaat {bib[b[2]].naam} dekt maar {b[0]:.2f}")
+                    melding("hoeken", f"segment {s}: beste kandidaat {bib[b[2]].naam} dekt maar {b[0]:.0%}, gestopt")
                 break
             dek, kost, i, h = min(goed, key=lambda v: v[1])
             m = plaats(bib[i], schaal, h["theta"], h["t_mm"], h["spiegel"], segm.shape)
             h["chamfer"] = kost
             plaatsingen.append(Plaatsing(bib[i].naam, schaal, h, m, "hoeken in mm", s, dek))
+            melding("hoeken", f"segment {s}: {bib[i].naam} gevonden via hoeken (dekking {dek:.0%}, "
+                              f"randafstand {kost:.2f} px), afgetrokken")
             mat = (mat & (cv.dilate(m, k5) == 0)).astype(np.uint8)
             mat = cv.morphologyEx(mat, cv.MORPH_OPEN, np.ones((3, 3), np.uint8))
     return plaatsingen
@@ -552,26 +595,48 @@ def _herschat(plaatsingen, info, bib, segm):
 
 
 def herken(frontaal, vast, segm, bib: list[Item], top_k: int = 5, anker_score: float = 0.9,
-           anker_afstand: float = 0.35, max_chamfer: float = 1.2, rondes: int = 2) -> Resultaat:
+           anker_afstand: float = 0.35, max_chamfer: float = 1.2, rondes: int = 2, zoeker=None,
+           melding=None, polyamide: bool = True) -> Resultaat:
+    """Herken de profielen in een segmentatie.
+
+    zoeker: levert de kandidaten (standaard LokaleZoeker: alles in het geheugen; zie webapp/bibliotheek.py
+    voor de zoeker via Supabase). melding(stap, tekst, status): voortgang voor een interface, met stap
+    'vectoren', 'kandidaten', 'ankers', 'schaal', 'maat', 'hoeken' of 'herschatten' en status 'bezig',
+    'klaar' of 'fout'. polyamide=False: de polyamide niet apart doorgeven aan de vector (als de bibliotheek
+    zelf geen polyamide kent)."""
     res = Resultaat()
+    zoeker = zoeker or LokaleZoeker(bib, top_k)
+    meld = melding or _geen_melding
     g = cv.cvtColor(frontaal, cv.COLOR_BGR2GRAY)
+    if not (vast > 0).any():
+        meld("vectoren", "geen materiaal gevonden op de foto", "fout")
+        res.log.append("geen materiaal gevonden")
+        return res
     drempel, _ = cv.threshold(g[vast > 0].reshape(-1, 1), 0, 255, cv.THRESH_BINARY | cv.THRESH_OTSU)
     seg_ids = [s for s in np.unique(segm) if s > 0 and (segm == s).sum() > 150]
     info = {}
+    meld("vectoren", f"{len(seg_ids)} segmenten; drempel aluminium/donker {drempel:.0f}")
     for s in seg_ids:
         mat, pa, rub = materiaal_van_segment((segm == s).astype(np.uint8), frontaal, drempel)
         if mat.sum() < 150:
             continue
-        v, _ = ds.vorm_v1(mat, pa)
+        v, _ = ds.vorm_v1(mat, pa if polyamide else None)
         ys, xs = np.nonzero(mat)
         (_, _), (w, h), _ = cv.minAreaRect(np.stack([xs, ys], 1).astype(np.float32))
         asp = max(w, h) / max(min(w, h), 1)
-        afst = np.array([ds.afstand(v, it.vector) for it in bib])
-        asp_lib = np.array([it.kenm["breedte_mm"] / it.kenm["hoogte_mm"] for it in bib])
-        ok = np.abs(asp_lib / asp - 1) < 0.15
-        volgorde = [i for i in np.argsort(afst) if ok[i]][:top_k] or list(np.argsort(afst)[:top_k])
-        info[s] = {"mat": mat, "pa": pa, "v": v, "afst": afst, "kand": volgorde}
-        res.alleen_vector[s] = bib[int(np.argmin(afst))].naam
+        info[s] = {"mat": mat, "pa": pa, "v": v, "wh_px": (float(w), float(h)), "aspect": asp}
+        meld("vectoren", f"segment {s}: {int(mat.sum())} px materiaal, waarvan {int(pa.sum())} px polyamide; "
+                         f"{int(rub.sum())} px dichting weggelaten; beeldverhouding {asp:.2f}")
+    meld("vectoren", f"{len(info)} segmenten met een vector", "klaar")
+
+    for s, d in info.items():
+        volgorde, afst = zoeker.op_vorm(d["v"], d["aspect"])
+        d["afst"], d["kand"] = np.asarray(afst, float).copy(), list(volgorde)
+        if np.isfinite(d["afst"]).any():
+            res.alleen_vector[s] = bib[int(np.argmin(d["afst"]))].naam
+        meld("kandidaten", f"segment {s}: " + (", ".join(f"{bib[i].naam} ({d['afst'][i]:.3f})" for i in volgorde)
+                                               or "geen kandidaten"))
+    meld("kandidaten", f"kandidaten voor {len(info)} segmenten", "klaar")
 
     # 3. ankerpunten: overlay met vrije schaal
     hypothesen = []  # (segment, item, schaal, score, afstand, houding)
@@ -582,37 +647,51 @@ def herken(frontaal, vast, segm, bib: list[Item], top_k: int = 5, anker_score: f
                 hypothesen.append((s, i, h["schaal"], sc_, d["afst"][i], h))
                 res.log.append(f"  kandidaat-anker segment {s}: {bib[i].naam}, schaal {h['schaal']:.3f}, "
                                f"overlay {sc_:.2f}, chamfer {h['chamfer']:.2f} px")
+                meld("ankers", f"segment {s}: {bib[i].naam} past (overlay {sc_:.2f}, randafstand "
+                               f"{h['chamfer']:.2f} px) bij {h['schaal']:.3f} px/mm")
+    meld("ankers", f"{len(hypothesen)} ankerpunt(en)", "klaar" if hypothesen else "fout")
     # 4. schaalconsensus; bij twijfel (meerdere hypothesen) wint de schaal die de meeste profielen verklaart
     hyp = _consensus(hypothesen, info)
     if not hyp:
         res.log.append("geen ankerpunt gevonden")
+        meld("schaal", "geen ankerpunt: geen enkel segment past zeker genoeg op een profiel uit de bibliotheek",
+             "fout")
         return res
+    meld("schaal", "hypothesen: " + ", ".join(f"{sch:.3f} px/mm ({len(dr)} anker(s))" for sch, dr in hyp))
     beste = None
     for schaal, drager in hyp:
         log = []
-        pl = _plaats_alles(info, bib, schaal, segm, anker_score, max_chamfer, log)
+        pl = _plaats_alles(info, bib, schaal, segm, anker_score, max_chamfer, log, zoeker, meld)
         kost = np.mean([p.houding.get("chamfer", 1.0) for p in pl]) if pl else 9
         res.log.append(f"hypothese {schaal:.3f} px/mm ({', '.join(bib[h[1]].naam for h in drager)}): "
                        f"{len(pl)} profielen geplaatst")
+        meld("schaal", f"hypothese {schaal:.3f} px/mm verklaart {len(pl)} profiel(en)")
         if beste is None or (len(pl), -kost) > (len(beste[2]), -beste[3]):
             beste = (schaal, drager, pl, kost, log)
     schaal, drager, plaatsingen, _, log = beste
     res.log.extend(log)
     res.ankers = sorted({(bib[h[1]].naam, h[0]) for h in drager})
     res.log.append(f"gekozen schaal {schaal:.3f} px/mm uit {len(drager)} ankerpunt(en)")
+    meld("schaal", f"gekozen: {schaal:.3f} px/mm ({1 / schaal:.4f} mm per pixel)", "klaar")
+    meld("maat", f"{sum(p.methode == 'vector + schaal' for p in plaatsingen)} profiel(en) op maat geplaatst", "klaar")
+    meld("hoeken", f"{sum(p.methode == 'hoeken in mm' for p in plaatsingen)} profiel(en) via hoeken gevonden",
+         "klaar")
 
     # 5-6, daarna de schaal herschatten uit alle herkende profielen en eventueel opnieuw
     for r in range(rondes):
         if r > 0:
-            plaatsingen = _plaats_alles(info, bib, schaal, segm, anker_score, max_chamfer, res.log)
+            plaatsingen = _plaats_alles(info, bib, schaal, segm, anker_score, max_chamfer, res.log, zoeker, meld)
         nieuw = _herschat(plaatsingen, info, bib, segm)
         if nieuw is None or abs(nieuw / schaal - 1) < 0.003 or r == rondes - 1:
             if nieuw is not None:
                 res.log.append(f"herschatte schaal {nieuw:.3f} px/mm uit {len(plaatsingen)} profielen")
+                meld("herschatten", f"{nieuw:.3f} px/mm uit {len(plaatsingen)} profielen")
                 schaal = nieuw  # eindschatting; de plaatsingen veranderen hierdoor niet merkbaar
             break
         res.log.append(f"herschatte schaal {nieuw:.3f} px/mm uit {len(plaatsingen)} profielen: opnieuw plaatsen")
+        meld("herschatten", f"{nieuw:.3f} px/mm wijkt af: alles opnieuw plaatsen")
         schaal = nieuw
+    meld("herschatten", f"eindschaal {schaal:.3f} px/mm, {len(plaatsingen)} profiel(en)", "klaar")
     res.schaal = schaal
     res.plaatsingen = plaatsingen
     return res
