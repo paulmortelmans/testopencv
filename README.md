@@ -416,6 +416,37 @@ WHERE user_id = (SELECT id FROM auth.users WHERE email = 'naam@voorbeeld.be')
   AND klant_id = (SELECT id FROM public.klant WHERE code = 'reynaers');
 ```
 
+## Web-app online (Render)
+
+Dezelfde app kan op een server draaien, zodat je ze met een gewone link opent (ook Hans, zonder `start_web.bat`).
+Daarvoor staan in de repository een `Dockerfile`, `requirements-server.txt` (OpenCV zonder schermbibliotheken,
+gunicorn) en een Render-blueprint `render.yaml`.
+
+**Eenmalig instellen**
+
+1. Maak een account op [render.com](https://render.com) en koppel je GitHub-account.
+2. Render → **New** → **Blueprint** → kies de repository `testopencv` en de branch (`main`, of `dxf-import` zolang
+   pull request #3 niet samengevoegd is).
+3. Render vraagt `SUPABASE_KEY`: plak de publieke sleutel (`sb_publishable_...`, Supabase → Project Settings → API Keys).
+   `HERKENNING_GEHEIM` maakt Render zelf aan.
+4. **Apply**. Na het bouwen (eerste keer ±5 minuten) staat de app op `https://profielherkenning.onrender.com`
+   (of een gelijkaardige naam die Render toont).
+
+Elke push naar de gekozen branch zet automatisch een nieuwe versie online.
+
+**Wat anders is dan lokaal** (`HERKENNING_SERVER=1`)
+
+- Elke browser krijgt zijn eigen sessie: wie zich aanmeldt, ziet alleen zijn eigen aanmelding, bibliotheek en
+  zoekacties. Een sessie zonder activiteit vervalt na 12 uur. Na een herstart van de server meld je je opnieuw aan.
+- De service-role key wordt op de server nooit gebruikt, ook niet als hij ingesteld is: opslaan kan alleen wie als
+  beheerder van de klant is aangemeld.
+- Sessiecookies alleen over https (`HERKENNING_HTTPS=0` om de serverversie lokaal zonder https te proberen).
+- `/gezond` voor de controle van Render.
+
+**Kosten en geheugen.** Het gratis plan slaapt na 15 minuten zonder bezoek; de eerste aanvraag daarna duurt ongeveer
+een minuut. Een betaald plan blijft altijd aan. De herkenning op grote foto's vraagt het meeste geheugen; krijg je
+fouten door geheugengebrek, verklein dan `HERKENNING_MAX_ZIJDE` (bv. 1600) of kies een plan met meer geheugen.
+
 ## Beperkingen
 
 - **BM3D** zit niet in de standaard pip-versie van OpenCV (het is een *nonfree*-algoritme). De knop staat

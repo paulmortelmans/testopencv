@@ -1,0 +1,15 @@
+.git
+.venv
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.env
+build
+dist
+demo_*
+tests/*
+!tests/data/
+!tests/data/supabase_bibliotheek.json
+*.bat
+*.zip
+*.patch

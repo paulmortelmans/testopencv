@@ -1,0 +1,8 @@
+# Pakketten voor de online versie (Dockerfile). Zelfde als requirements.txt, maar OpenCV zonder schermbibliotheken
+# en met gunicorn als webserver.
+opencv-contrib-python-headless>=4.10
+numpy>=1.24
+Pillow>=9.1
+flask>=3.0
+requests>=2.31
+gunicorn>=22.0

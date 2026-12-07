@@ -33,6 +33,9 @@ class Config:
     max_zijde: int = 2000           # foto's worden voor de verwerking verkleind tot deze grootte
     env_pad: str = ""               # welk .env-bestand gelezen is (voor de foutzoeker)
     env_gevonden: bool = False
+    server: bool = False            # HERKENNING_SERVER=1: online, een sessie per gebruiker, geen service-role key
+    geheim: str = ""                # HERKENNING_GEHEIM: ondertekent de sessiecookies (vast houden bij herstarten)
+    veilige_cookie: bool = True     # cookies alleen over https (zet HERKENNING_HTTPS=0 om lokaal de serverversie te testen)
 
     @property
     def offline(self) -> bool:
@@ -54,4 +57,7 @@ def laad(pad: str | None = None) -> Config:
         klant=env.get("SUPABASE_KLANT", ""),
         poort=int(env.get("HERKENNING_POORT", "5000")),
         max_zijde=int(env.get("HERKENNING_MAX_ZIJDE", "2000")),
+        server=env.get("HERKENNING_SERVER", "") in ("1", "true", "ja"),
+        geheim=env.get("HERKENNING_GEHEIM", ""),
+        veilige_cookie=env.get("HERKENNING_HTTPS", "1") not in ("0", "false", "nee"),
     )

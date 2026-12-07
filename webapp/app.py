@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import threading
+import time
 import webbrowser
 
-from flask import Flask, abort, jsonify, redirect, render_template, request, send_file
+from flask import Flask, abort, jsonify, redirect, render_template, request, send_file, session
 
 from . import ROOT
 from . import bibliotheek as bb
@@ -26,12 +28,20 @@ from .taak import Taak
 
 TESTBIBLIOTHEEK = os.path.join(ROOT, "tests", "data", "supabase_bibliotheek.json")
 MAX_TAKEN = 20
+SESSIE_DUUR_S = 12 * 3600       # serverversie: een sessie zonder activiteit vervalt na 12 uur
+MAX_SESSIES = 200
 
 
 class Toestand:
+    """Alles van één gebruiker: Supabase-aanmelding, bibliotheek en zoekacties.
+
+    Lokaal (start_web.bat) is er één Toestand voor de hele app. Op een server (HERKENNING_SERVER=1) krijgt elke
+    browser zijn eigen Toestand via een sessiecookie, zodat gebruikers elkaars aanmelding en resultaten niet zien."""
+
     def __init__(self, c: cfg.Config, db: Supabase | None = None):
         self.cfg = c
         self.db = db
+        self.gebruikt = time.time()
         self.bib: bb.Bibliotheek | None = None
         self.fout: str | None = None
         self.taken: dict[str, Taak] = {}
@@ -40,7 +50,8 @@ class Toestand:
             self.bib = bb.Bibliotheek(json.load(open(TESTBIBLIOTHEEK, encoding="utf-8")),
                                       {"id": "offline", "code": "test", "naam": "Testbibliotheek (offline)"})
         elif db is None:
-            self.db = Supabase(c.supabase_url, c.supabase_key, c.service_key or None)
+            service = None if c.server else (c.service_key or None)  # op een server nooit de service-role key
+            self.db = Supabase(c.supabase_url, c.supabase_key, service)
 
     @property
     def offline(self) -> bool:
@@ -77,9 +88,16 @@ class Toestand:
                 "bibliotheek_fouten": self.bib.fouten if self.bib is not None else [],
                 "te_bewaren": len(self.bib.te_bewaren) if self.bib is not None and not self.offline else 0,
                 "dxf_schrijven": (not self.offline) and bool(db and db.aangemeld),
-                "env_pad": self.cfg.env_pad, "env_gevonden": self.cfg.env_gevonden,
+                "env_pad": None if self.cfg.server else self.cfg.env_pad,
+                "env_gevonden": self.cfg.env_gevonden, "server": self.cfg.server,
                 "taken": [{"id": t.id, "titel": t.titel, "status": t.status, "soort": getattr(t, "soort", "foto")}
                           for t in reversed(self.taken.values())]}
+
+    def opruimen(self) -> None:
+        with self.lock:
+            for t in self.taken.values():
+                t.opruimen()
+            self.taken.clear()
 
     def dxf_regels(self) -> list[dict] | None:
         """De DXF-regels van de klant (welk blok of welke arcering welke rol krijgt)."""
@@ -89,14 +107,60 @@ class Toestand:
         return rijen or None
 
 
-def maak_app(c: cfg.Config | None = None, db: Supabase | None = None) -> Flask:
+class Sessies:
+    """Serverversie: een Toestand per browser (sessiecookie), met opruimen na SESSIE_DUUR_S zonder activiteit."""
+
+    def __init__(self, c: cfg.Config, db_fabriek=None):
+        self.cfg, self.db_fabriek = c, db_fabriek
+        self.alle: dict[str, Toestand] = {}
+        self.lock = threading.Lock()
+
+    def __len__(self):
+        return len(self.alle)
+
+    def voor(self, sid: str) -> Toestand:
+        nu = time.time()
+        with self.lock:
+            for k in [k for k, t in self.alle.items() if nu - t.gebruikt > SESSIE_DUUR_S]:
+                self.alle.pop(k).opruimen()
+            st = self.alle.get(sid)
+            if st is None:
+                while len(self.alle) >= MAX_SESSIES:
+                    oudste = min(self.alle, key=lambda k: self.alle[k].gebruikt)
+                    self.alle.pop(oudste).opruimen()
+                st = self.alle[sid] = Toestand(self.cfg, self.db_fabriek() if self.db_fabriek else None)
+            st.gebruikt = nu
+            return st
+
+
+def maak_app(c: cfg.Config | None = None, db: Supabase | None = None, db_fabriek=None) -> Flask:
+    """db: een vaste Supabase-client (tests). db_fabriek: maakt per sessie een client (tests van de serverversie)."""
     c = c or cfg.laad()
     app = Flask(__name__, template_folder="templates", static_folder="static")
     app.config["MAX_CONTENT_LENGTH"] = 200 * 1024 * 1024
-    st = Toestand(c, db)
-    app.extensions["herkenning"] = st
 
-    if not st.offline and (st.db.service or (c.email and c.wachtwoord)):
+    if c.server:
+        app.secret_key = c.geheim or secrets.token_hex(32)
+        app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
+                          SESSION_COOKIE_SECURE=c.veilige_cookie, PERMANENT_SESSION_LIFETIME=SESSIE_DUUR_S)
+        sessies = Sessies(c, db_fabriek)
+        app.extensions["sessies"] = sessies
+
+        def toestand() -> Toestand:
+            sid = session.get("sid")
+            if not sid:
+                sid = session["sid"] = secrets.token_urlsafe(24)
+                session.permanent = True
+            return sessies.voor(sid)
+    else:
+        enige = Toestand(c, db)
+        app.extensions["herkenning"] = enige
+
+        def toestand() -> Toestand:
+            return enige
+
+    st = None if c.server else toestand()
+    if st is not None and not st.offline and (st.db.service or (c.email and c.wachtwoord)):
         try:
             if not st.db.service:
                 st.db.aanmelden(c.email, c.wachtwoord)
@@ -111,12 +175,25 @@ def maak_app(c: cfg.Config | None = None, db: Supabase | None = None) -> Flask:
     def index():
         return render_template("index.html")
 
+    @app.get("/gezond")
+    def gezond():
+        return jsonify({"ok": True, "sessies": len(app.extensions["sessies"]) if c.server else 1})
+
+    @app.after_request
+    def beveiliging(r):
+        r.headers.setdefault("X-Content-Type-Options", "nosniff")
+        r.headers.setdefault("X-Frame-Options", "DENY")
+        r.headers.setdefault("Referrer-Policy", "same-origin")
+        return r
+
     @app.get("/api/status")
     def status():
+        st = toestand()
         return jsonify(st.status())
 
     @app.post("/api/aanmelden")
     def aanmelden():
+        st = toestand()
         if st.offline:
             return fout("offline: geen Supabase ingesteld in .env")
         d = request.get_json(silent=True) or request.form
@@ -130,6 +207,7 @@ def maak_app(c: cfg.Config | None = None, db: Supabase | None = None) -> Flask:
 
     @app.post("/api/afmelden")
     def afmelden():
+        st = toestand()
         if st.db:
             st.db.afmelden()
             st.bib = None
@@ -137,6 +215,7 @@ def maak_app(c: cfg.Config | None = None, db: Supabase | None = None) -> Flask:
 
     @app.post("/api/bibliotheek/herladen")
     def herladen():
+        st = toestand()
         try:
             st.laad_bibliotheek()
         except Exception as e:
@@ -146,6 +225,7 @@ def maak_app(c: cfg.Config | None = None, db: Supabase | None = None) -> Flask:
 
     @app.post("/api/bibliotheek/bewaar")
     def bewaar():
+        st = toestand()
         if st.offline or not st.bib:
             return fout("niet verbonden met Supabase")
         try:
@@ -155,6 +235,7 @@ def maak_app(c: cfg.Config | None = None, db: Supabase | None = None) -> Flask:
         return jsonify(dict(st.status(), meldingen=meldingen))
 
     def start(opnames, titel):
+        st = toestand()
         if st.bib is None:
             return fout("eerst aanmelden: de bibliotheek is nog niet geladen", 401)
         t = st.nieuwe_taak(titel)
@@ -165,6 +246,7 @@ def maak_app(c: cfg.Config | None = None, db: Supabase | None = None) -> Flask:
 
     @app.post("/api/herken")
     def herken():
+        st = toestand()
         opnames = {}
         for k in sg.OPNAMES:
             f = request.files.get(k)
@@ -180,6 +262,7 @@ def maak_app(c: cfg.Config | None = None, db: Supabase | None = None) -> Flask:
 
     @app.post("/api/demo")
     def demo_taak():
+        st = toestand()
         if st.bib is None or not len(st.bib):
             return fout("eerst aanmelden: de bibliotheek is nog niet geladen", 401)
         d = request.get_json(silent=True) or {}
@@ -192,6 +275,7 @@ def maak_app(c: cfg.Config | None = None, db: Supabase | None = None) -> Flask:
 
     @app.post("/api/dxf")
     def dxf_opladen():
+        st = toestand()
         if st.bib is None:
             return fout("eerst aanmelden: de klant is nog niet gekend", 401)
         f = request.files.get("dxf")
@@ -231,6 +315,7 @@ def maak_app(c: cfg.Config | None = None, db: Supabase | None = None) -> Flask:
 
     @app.get("/api/dxf/voorstel")
     def dxf_voorstel():
+        st = toestand()
         naam = request.args.get("naam", "")
         return jsonify({"artikelnummer": dxi.artikelnummer_uit_naam(naam),
                         "leverancier": "Reynaers" if st.bib is None or not st.bib.klant.get("naam") else
@@ -239,6 +324,7 @@ def maak_app(c: cfg.Config | None = None, db: Supabase | None = None) -> Flask:
 
     @app.get("/api/taak/<tid>")
     def taak(tid):
+        st = toestand()
         t = st.taken.get(tid)
         if not t:
             abort(404)
@@ -246,6 +332,7 @@ def maak_app(c: cfg.Config | None = None, db: Supabase | None = None) -> Flask:
 
     @app.get("/api/taak/<tid>/beeld/<naam>")
     def beeld(tid, naam):
+        st = toestand()
         t = st.taken.get(tid)
         if not t or naam not in {n for n, _ in t.beelden}:
             abort(404)
@@ -253,6 +340,7 @@ def maak_app(c: cfg.Config | None = None, db: Supabase | None = None) -> Flask:
 
     @app.get("/api/dxf/<geometrie_id>")
     def dxf(geometrie_id):
+        st = toestand()
         if st.offline or not st.bib:
             abort(404)
         i = st.bib.op_geometrie.get(geometrie_id)

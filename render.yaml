@@ -1,0 +1,21 @@
+# Render-blueprint: online versie van de profielherkenning (https://render.com).
+# Render > New > Blueprint > kies deze repository. Render vraagt dan SUPABASE_KEY (de publieke sleutel).
+services:
+  - type: web
+    name: profielherkenning
+    runtime: docker
+    plan: free            # gratis: slaapt na 15 min zonder bezoek (eerste keer daarna ~1 min wachten); starter = altijd aan
+    region: frankfurt     # dicht bij Supabase (eu-central-1)
+    healthCheckPath: /gezond
+    autoDeploy: true
+    envVars:
+      - key: HERKENNING_SERVER
+        value: "1"
+      - key: HERKENNING_GEHEIM
+        generateValue: true
+      - key: SUPABASE_URL
+        value: https://yqvvaqfwbiqnmdevjthh.supabase.co
+      - key: SUPABASE_KEY
+        sync: false       # publieke sleutel (sb_publishable_...), in te vullen bij het aanmaken
+      - key: SUPABASE_KLANT
+        value: reynaers
