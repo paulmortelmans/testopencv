@@ -39,7 +39,7 @@ class Config:
 
     @property
     def offline(self) -> bool:
-        return not self.supabase_url
+        return not (self.supabase_url and (self.supabase_key or self.service_key))
 
 
 def laad(pad: str | None = None) -> Config:

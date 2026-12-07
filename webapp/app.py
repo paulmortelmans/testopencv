@@ -366,7 +366,7 @@ def main() -> None:
     url = f"http://127.0.0.1:{c.poort}"
     print(f"Instellingen: {c.env_pad} ({'gevonden' if c.env_gevonden else 'NIET GEVONDEN'})")
     if c.offline:
-        print("  SUPABASE_URL ontbreekt: de app draait offline met de testbibliotheek en slaat niets op.")
+        print("  SUPABASE_URL of SUPABASE_KEY ontbreekt: de app draait offline met de testbibliotheek en slaat niets op.")
     else:
         print(f"  Supabase: {c.supabase_url} · sleutel {'ingevuld' if c.supabase_key else 'ONTBREEKT'}"
               + (f" · aanmelden als {c.email}" if c.email else " · aanmelden in de browser")

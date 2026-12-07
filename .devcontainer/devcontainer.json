@@ -1,0 +1,34 @@
+{
+  // GitHub Codespaces: de web-app (foto herkennen + DXF opladen) start vanzelf op poort 8000.
+  // Op GitHub: Code -> Codespaces -> Create codespace on <branch>. Zie README, "Web-app in GitHub Codespaces".
+  "name": "Profielherkenning",
+  "image": "mcr.microsoft.com/devcontainers/python:3.12",
+  "hostRequirements": { "cpus": 2, "memory": "8gb" },
+
+  // Eenmalig bij het aanmaken: de pakketten (OpenCV zonder schermbibliotheken, gunicorn).
+  "postCreateCommand": "pip install --no-cache-dir -r requirements-server.txt",
+
+  // Telkens als je de Codespace opent: de app starten (in een eigen terminal, blijft draaien).
+  "postAttachCommand": {
+    "app": "bash .devcontainer/start_app.sh"
+  },
+
+  "forwardPorts": [8000],
+  "portsAttributes": {
+    "8000": { "label": "Profielherkenning", "onAutoForward": "openBrowser" }
+  },
+
+  // Supabase-project provision-dev. De publieke sleutel staat in start_app.sh (een Codespaces-secret SUPABASE_KEY
+  // gaat voor). Wat iemand mag zien of opslaan, bepalen de aanmelding en de RLS-regels in Supabase.
+  "remoteEnv": {
+    "SUPABASE_URL": "https://yqvvaqfwbiqnmdevjthh.supabase.co",
+    "SUPABASE_KLANT": "reynaers",
+    "HERKENNING_SERVER": "1",
+    "HERKENNING_POORT": "8000"
+  },
+
+  "customizations": {
+    "codespaces": { "openFiles": ["README.md"] },
+    "vscode": { "extensions": ["ms-python.python"] }
+  }
+}

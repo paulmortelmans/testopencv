@@ -416,6 +416,29 @@ WHERE user_id = (SELECT id FROM auth.users WHERE email = 'naam@voorbeeld.be')
   AND klant_id = (SELECT id FROM public.klant WHERE code = 'reynaers');
 ```
 
+## Web-app in GitHub Codespaces
+
+Zonder iets te installeren: de app draait in een Codespace (een computer in de cloud van GitHub) en start vanzelf.
+De instellingen staan in `.devcontainer/`.
+
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/paulmortelmans/testopencv?ref=dxf-import)
+
+1. Op GitHub: **Code** → tab **Codespaces** → **Create codespace on dxf-import** (of op `main` na het samenvoegen),
+   of klik op de knop hierboven.
+2. De eerste keer worden de pakketten geïnstalleerd (enkele minuten). Daarna start de app in de terminal *app* en
+   opent ze in een nieuw tabblad. Gebeurt dat niet: tabblad **PORTS** → poort 8000 *Profielherkenning* → rechtsklik →
+   **Open in Browser**.
+3. Meld je aan met je Supabase-account. Opslaan kan, zoals altijd, alleen een beheerder van de klant.
+
+**Delen.** De link van poort 8000 is standaard privé: alleen jij (aangemeld op GitHub) kan ze openen. Om ze aan
+iemand anders te geven: rechtsklik op de poort → **Port Visibility** → **Public**, en kopieer de link. Iedereen met de
+link ziet dan het aanmeldscherm; zonder Supabase-account kan je niets.
+
+**Let op.** Een Codespace stopt na 30 minuten zonder activiteit; de link werkt dan niet meer tot je de Codespace
+opnieuw opent (github.com → **Codespaces**). Een gratis GitHub-account heeft 120 core-uren per maand, dat is 60 uur
+met de standaardcomputer van 2 cores. Een Codespace die je niet meer nodig hebt, verwijder je op github.com/codespaces.
+Voor een vaste link die altijd werkt: zie hieronder (Render).
+
 ## Web-app online (Render)
 
 Dezelfde app kan op een server draaien, zodat je ze met een gewone link opent (ook Hans, zonder `start_web.bat`).
