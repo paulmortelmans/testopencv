@@ -11,7 +11,7 @@ def lees_env(pad: str) -> dict[str, str]:
     uit = {}
     if not os.path.exists(pad):
         return uit
-    with open(pad, encoding="utf-8") as f:
+    with open(pad, encoding="utf-8-sig") as f:  # -sig: ook met BOM (Kladblok)
         for regel in f:
             regel = regel.strip()
             if not regel or regel.startswith("#") or "=" not in regel:
@@ -31,6 +31,8 @@ class Config:
     klant: str = ""                 # klantcode, bv. reynaers (leeg = de eerste met toegang)
     poort: int = 5000
     max_zijde: int = 2000           # foto's worden voor de verwerking verkleind tot deze grootte
+    env_pad: str = ""               # welk .env-bestand gelezen is (voor de foutzoeker)
+    env_gevonden: bool = False
 
     @property
     def offline(self) -> bool:
@@ -38,9 +40,12 @@ class Config:
 
 
 def laad(pad: str | None = None) -> Config:
-    env = lees_env(pad or os.path.join(ROOT, ".env"))
-    env.update({k: v for k, v in os.environ.items() if k.startswith(("SUPABASE_", "HERKENNING_"))})
+    pad = os.path.abspath(pad or os.path.join(ROOT, ".env"))
+    env = lees_env(pad)
+    # omgevingsvariabelen gaan voor, maar een lege variabele wist een waarde uit .env niet
+    env.update({k: v for k, v in os.environ.items() if k.startswith(("SUPABASE_", "HERKENNING_")) and v.strip()})
     return Config(
+        env_pad=pad, env_gevonden=os.path.exists(pad),
         supabase_url=env.get("SUPABASE_URL", ""),
         supabase_key=env.get("SUPABASE_KEY", ""),
         service_key=env.get("SUPABASE_SERVICE_KEY", ""),

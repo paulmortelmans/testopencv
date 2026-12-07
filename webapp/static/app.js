@@ -25,6 +25,7 @@ function toonStatus(s) {
   v.replaceChildren();
   if (s.offline) {
     v.append(el("span", { class: "punt uit" }), "Offline: testbibliotheek (geen Supabase in .env)");
+    v.title = s.env_gevonden ? `Gelezen: ${s.env_pad}, maar SUPABASE_URL is leeg` : `Niet gevonden: ${s.env_pad}`;
   } else if (s.aangemeld) {
     v.append(el("span", { class: "punt" }), `Supabase: ${s.klant ? s.klant.naam : "?"} · ${s.service ? "service-role key" : s.email}`);
     if (!s.service) {

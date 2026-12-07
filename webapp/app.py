@@ -77,6 +77,7 @@ class Toestand:
                 "bibliotheek_fouten": self.bib.fouten if self.bib is not None else [],
                 "te_bewaren": len(self.bib.te_bewaren) if self.bib is not None and not self.offline else 0,
                 "dxf_schrijven": (not self.offline) and bool(db and db.aangemeld),
+                "env_pad": self.cfg.env_pad, "env_gevonden": self.cfg.env_gevonden,
                 "taken": [{"id": t.id, "titel": t.titel, "status": t.status, "soort": getattr(t, "soort", "foto")}
                           for t in reversed(self.taken.values())]}
 
@@ -266,10 +267,28 @@ def maak_app(c: cfg.Config | None = None, db: Supabase | None = None) -> Flask:
     return app
 
 
+def _poort_vrij(poort: int) -> bool:
+    import socket
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        return s.connect_ex(("127.0.0.1", poort)) != 0
+
+
 def main() -> None:
     c = cfg.laad()
-    app = maak_app(c)
     url = f"http://127.0.0.1:{c.poort}"
+    print(f"Instellingen: {c.env_pad} ({'gevonden' if c.env_gevonden else 'NIET GEVONDEN'})")
+    if c.offline:
+        print("  SUPABASE_URL ontbreekt: de app draait offline met de testbibliotheek en slaat niets op.")
+    else:
+        print(f"  Supabase: {c.supabase_url} · sleutel {'ingevuld' if c.supabase_key else 'ONTBREEKT'}"
+              + (f" · aanmelden als {c.email}" if c.email else " · aanmelden in de browser")
+              + (" · service-role key" if c.service_key else ""))
+    if not _poort_vrij(c.poort):
+        print(f"\nPoort {c.poort} is al in gebruik: er draait nog een andere versie van de app.")
+        print("Sluit dat andere zwarte venster (of beeindig python.exe in Taakbeheer) en start opnieuw.")
+        print(f"Of kies een andere poort in .env, bv. HERKENNING_POORT=5001.")
+        raise SystemExit(1)
+    app = maak_app(c)
     print(f"Profielherkenning: {url}" + ("  (offline, testbibliotheek)" if c.offline else ""))
     if os.environ.get("HERKENNING_GEEN_BROWSER") is None:
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()

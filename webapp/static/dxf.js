@@ -13,7 +13,9 @@ function toonDxfStatus(s) {
   const info = $("#dxfschrijfinfo");
   const alleen = $("#dxfalleen");
   if (s.offline) {
-    info.textContent = "Offline (geen Supabase in .env): de app berekent alles, maar slaat niets op.";
+    info.textContent = "Offline: de app berekent alles, maar slaat niets op. " + (s.env_gevonden
+      ? `In ${s.env_pad} ontbreekt SUPABASE_URL.` : `De app vond geen instellingen in ${s.env_pad}.`)
+      + " Vul .env in en start start_web.bat opnieuw.";
     info.hidden = false; alleen.checked = true; alleen.disabled = true;
   } else {
     info.textContent = s.service ? "Opslaan met de service-role key." :
